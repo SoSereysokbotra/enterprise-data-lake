@@ -1,0 +1,7 @@
+# Running on the host against the `sources` compose profile:
+#   ./mvnw -pl payment-service spring-boot:run -Dspring-boot.run.profiles=local
+# Reads passwords and API keys from the repository's .env (git-ignored). The working
+# directory of spring-boot:run is the module folder, hence ../../.env.
+spring:
+  config:
+    import: optional:file:../../.env[.properties]
