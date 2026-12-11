@@ -1,0 +1,11 @@
+# Root compose file (spec §15.2, §15.3). Services are grouped into profiles and
+# nothing starts without one, e.g.:
+#   docker compose --profile lake up -d
+#
+# Profile files live in infrastructure/compose/ and are added here as their
+# milestone step lands. Storage is selected by STORAGE_BACKEND (ADR-002).
+
+name: edl
+
+include:
+  - infrastructure/compose/storage-${STORAGE_BACKEND:-seaweedfs}.yml

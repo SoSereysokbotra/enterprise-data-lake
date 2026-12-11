@@ -1,0 +1,50 @@
+# Object storage: SeaweedFS, the active backend (ADR-002 amendment, spec §15.4.1).
+# Included by the root docker-compose.yml; started with the `lake` profile.
+#
+# Access: only the S3 port is published, and only on 127.0.0.1. SeaweedFS's internal
+# master/volume/filer ports (incl. the filer IAM gRPC port, which is unauthenticated)
+# stay inside the Docker network.
+#
+# Auth: anonymous requests are rejected (403). The admin identity comes from
+# S3_ADMIN_ACCESS_KEY / S3_ADMIN_SECRET_KEY and is used only by bootstrap scripts.
+# Per-component identities (access matrix, ADR-024) are added in step 2b.
+
+services:
+  seaweedfs:
+    # Pinned by tag AND digest (ADR-002). Record changes in infrastructure/VERSIONS.md.
+    image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
+    profiles: ["lake"]
+    command:
+      - server
+      - -dir=/data
+      - -s3
+      - -s3.port=9000                    # same port for every backend (§15.4.1)
+      - -s3.autoCreateBucket=false       # buckets are created only by scripts/init_object_store.py
+      - -s3.port.iceberg=0               # built-in Iceberg REST catalog off: we use Hive Metastore (ADR-010)
+      - -s3.port.lance=0                 # Lance namespace server off: not used
+      - -master.volumeSizeLimitMB=1024   # 1 GiB volumes suit a laptop (default is 30 GiB)
+      - -volume.max=0                    # volume count = free disk / volume size (default 10 would cap at ~10 GiB)
+      - -volume.minFreeSpace=5           # go read-only before the Docker disk is completely full (percent)
+      - -master.telemetry=false          # no usage statistics sent to telemetry.seaweedfs.com
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ADMIN_ACCESS_KEY:?set S3_ADMIN_ACCESS_KEY in .env}
+      AWS_SECRET_ACCESS_KEY: ${S3_ADMIN_SECRET_KEY:?set S3_ADMIN_SECRET_KEY in .env}
+    ports:
+      - "127.0.0.1:${S3_HOST_PORT:-9000}:9000"
+    volumes:
+      - seaweedfs-data:/data             # named volume, not a bind mount (fast and permission-safe on WSL2)
+    networks:
+      default:
+        aliases: [object-store]          # S3_ENDPOINT=http://object-store:9000 for every container
+    healthcheck:
+      # /healthz is the S3 gateway's unauthenticated liveness endpoint (returns 200).
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  seaweedfs-data:
