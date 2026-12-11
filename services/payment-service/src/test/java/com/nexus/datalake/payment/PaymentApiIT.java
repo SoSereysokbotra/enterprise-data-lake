@@ -111,6 +111,9 @@ class PaymentApiIT {
         assertThat(completed.get("status").asString()).isEqualTo("COMPLETED");
         assertThat(completed.get("method").asString()).isEqualTo("DIRECT_DEBIT");
         assertThat(completed.get("paymentDate").isNull()).isFalse();
+        JsonNode stored = json(this.client.get().uri("/v1/payments/{id}", id).retrieve().toEntity(String.class));
+        assertThat(stored.get("paymentDate").asString()).as("the returned time is the stored time")
+                .isEqualTo(completed.get("paymentDate").asString());
 
         ResponseEntity<String> again = action(id, "complete", "{\"method\": \"CARD\"}");
         assertThat(again.getStatusCode()).as("never completed twice").isEqualTo(HttpStatus.CONFLICT);

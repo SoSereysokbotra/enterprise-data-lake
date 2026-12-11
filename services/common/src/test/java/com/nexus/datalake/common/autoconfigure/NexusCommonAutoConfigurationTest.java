@@ -2,6 +2,7 @@ package com.nexus.datalake.common.autoconfigure;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 
@@ -49,6 +50,16 @@ class NexusCommonAutoConfigurationTest {
     }
 
     @Test
+    void clockTicksInMicrosecondsLikePostgresTimestamps() {
+        this.webRunner.run(context -> {
+            Clock clock = context.getBean(Clock.class);
+            for (int i = 0; i < 1_000; i++) {
+                assertThat(Instant.now(clock).getNano() % 1_000).isZero();
+            }
+        });
+    }
+
+    @Test
     void bindsApiKeysFromProperties() {
         this.webRunner.withPropertyValues("nexus.security.api-keys.simulator=sim-key",
                 "nexus.security.api-keys.extractor=ext-key").run(context -> {
@@ -64,6 +75,7 @@ class NexusCommonAutoConfigurationTest {
         this.webRunner.withUserConfiguration(CustomBeans.class).run(context -> {
             assertThat(context).hasSingleBean(ApiExceptionHandler.class);
             assertThat(context.getBean(ApiExceptionHandler.class)).isSameAs(CustomBeans.HANDLER);
+            assertThat(context.getBean(Clock.class)).isSameAs(CustomBeans.CLOCK);
             assertThat(context).doesNotHaveBean(FilterRegistrationBean.class);
         });
     }
@@ -82,6 +94,12 @@ class NexusCommonAutoConfigurationTest {
     static class CustomBeans {
 
         static final ApiExceptionHandler HANDLER = new ApiExceptionHandler();
+        static final Clock CLOCK = Clock.systemUTC();
+
+        @Bean
+        Clock customClock() {
+            return CLOCK;
+        }
 
         @Bean
         ApiExceptionHandler customHandler() {
