@@ -5,7 +5,7 @@
 | **Status** | Accepted (wording amended 2026-12-11: policies are generated for the active backend) |
 | **Date** | 2026-12-11 |
 | **Decided by** | Project owner (spec review, Q14) |
-| **Related** | [ADR-002](ADR-002-object-storage.md) (MinIO default, SeaweedFS fallback), [ADR-003](ADR-003-table-formats.md) (table formats) |
+| **Related** | [ADR-002](ADR-002-object-storage.md) (object storage; SeaweedFS active since the 2026-12-11 amendment), [ADR-003](ADR-003-table-formats.md) (table formats) |
 | **Spec references** | §6.1, §13, §15.4.1, §15.4.2 of the [technical specification](../architecture/technical-specification.md) |
 
 ## Context

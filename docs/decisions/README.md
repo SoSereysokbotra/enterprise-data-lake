@@ -12,7 +12,7 @@ Each accepted decision gets its own file in this folder. Proposed decisions are 
 | ADR | Title | Status |
 |---|---|---|
 | 001 | Monorepo for all components | Proposed |
-| [002](ADR-002-object-storage.md) | Object storage: MinIO by default, SeaweedFS as fallback, S3 API only | **Accepted** (2026-12-11) |
+| [002](ADR-002-object-storage.md) | Object storage: SeaweedFS active (MinIO unavailable), S3 API only | **Accepted** (2026-12-11; amended 2026-12-11, fallback triggered) |
 | [003](ADR-003-table-formats.md) | Table formats per layer, with append-only Iceberg for CDC Bronze | **Accepted** (2026-12-11) |
 | 004 | Medallion architecture | Proposed |
 | 005 | One ingestion path per source table at a time | Proposed |
