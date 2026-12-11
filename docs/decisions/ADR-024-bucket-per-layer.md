@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted |
+| **Status** | Accepted (wording amended 2026-12-11: policies are generated for the active backend) |
 | **Date** | 2026-12-11 |
 | **Decided by** | Project owner (spec review, Q14) |
 | **Related** | [ADR-002](ADR-002-object-storage.md) (MinIO default, SeaweedFS fallback), [ADR-003](ADR-003-table-formats.md) (table formats) |
@@ -29,8 +29,8 @@ Use **five buckets**, one per layer or purpose:
 | `platform` | Streaming checkpoints, Spark event logs, the catalog's fallback warehouse |
 
 Rules:
-1. **Permissions are bucket-scoped only.** No policy relies on prefixes, so MinIO and SeaweedFS enforce them the same way.
-2. **One source of truth.** `infrastructure/storage/access-matrix.yaml` defines component × bucket × (read, write). The MinIO policies and the SeaweedFS identities are generated from it.
+1. **Permissions are bucket-scoped only.** No policy relies on prefixes, so every S3-compatible backend enforces them the same way.
+2. **One source of truth.** `infrastructure/storage/access-matrix.yaml` defines component × bucket × (read, write). The active backend's users and policies (the SeaweedFS `s3.json` identities today) are generated from it.
 3. **Bucket names come from environment variables** (`BUCKET_LANDING` … `BUCKET_PLATFORM`) and are never hard-coded.
 4. **Iceberg namespaces are created with an explicit `LOCATION`** in their layer's bucket. The catalog `warehouse` (`s3a://platform/warehouse/`) is only a fallback.
 5. **Staging stays in the same bucket as its final destination** (`s3a://bronze/_staging/`), so a batch commit is a copy within one bucket and needs no extra permissions.
@@ -39,7 +39,7 @@ Rules:
 ## Consequences
 
 **Positive**
-- Identical, testable access control on MinIO and SeaweedFS. Conformance item 8 checks every matrix cell on both backends.
+- Identical, testable access control whichever backend is active. Conformance item 8 checks every matrix cell on the active backend.
 - A clearer blast radius: a leaked extractor key cannot damage Silver or Gold.
 - Storage use per layer is visible straight from per-bucket metrics.
 - It maps directly onto ADLS Gen2 in M7: each bucket becomes a container (`abfss://bronze@<account>.dfs.core.windows.net/`).
@@ -51,9 +51,9 @@ Rules:
 
 ## Verification (Milestone 1 acceptance criteria)
 
-- `init_object_store.py` creates all five buckets on both backends, and running it again is harmless.
-- Both backends' policies are generated from `access-matrix.yaml`. Nothing is hand-edited.
-- Conformance item 8 passes on MinIO (CI) and SeaweedFS (once, documented). For each cell, allowed operations succeed and denied ones return `403`.
+- `init_object_store.py` creates all five buckets on the active backend, and running it again is harmless.
+- The active backend's users and policies are generated from `access-matrix.yaml`. Nothing is hand-edited.
+- Conformance item 8 passes on the active backend (SeaweedFS, in CI). For each cell, allowed operations succeed and denied ones return `403`.
 
 ## Alternatives considered
 
