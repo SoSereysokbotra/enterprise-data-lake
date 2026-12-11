@@ -1,0 +1,105 @@
+# Source-system services (spec §4.7, §15.4.4). Included by the root docker-compose.yml;
+# started with the `apps` profile, together with the databases they own:
+#     docker compose --profile apps up -d --build --wait
+# The databases are in the `apps` profile too (sources.yml), so they start with it.
+#
+# One image per service, all built from infrastructure/docker/java-service/Dockerfile
+# (build context services/). Each service runs its own Flyway migrations (or, for
+# claims, creates its indexes) on startup, as the schema-owner role.
+#
+# Ports are published on 127.0.0.1 only: the generator and extractors run on the host.
+# Every /v1 call needs an API key (`Authorization: ApiKey <key>`, §13); the keys come
+# from .env. Health, OpenAPI and Swagger UI are open.
+
+x-java-service: &java-service
+  profiles: ["apps"]
+  # §15.4.4: 384 MB per service. JAVA_TOOL_OPTIONS in the image sizes the heap from it.
+  mem_limit: 384m
+  restart: unless-stopped
+  environment: &java-service-env
+    SIMULATOR_API_KEY: ${SIMULATOR_API_KEY:?set it in .env (copy .env.example)}
+    EXTRACTOR_API_KEY: ${EXTRACTOR_API_KEY:?set it in .env}
+    ADMIN_API_KEY: ${ADMIN_API_KEY:?set it in .env}
+  healthcheck:
+    # Readiness, not liveness: UP only once migrations have run and the DB is reachable.
+    test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:$$SERVER_PORT/actuator/health/readiness"]
+    interval: 10s
+    timeout: 3s
+    retries: 6
+    start_period: 60s
+
+x-java-build: &java-build
+  context: ../../services
+  dockerfile: ../infrastructure/docker/java-service/Dockerfile
+
+services:
+  customer-service:
+    <<: *java-service
+    build:
+      <<: *java-build
+      args: { SERVICE: customer-service }
+    image: edl/customer-service:dev
+    environment:
+      <<: *java-service-env
+      SERVER_PORT: "8081"
+      CRM_DB_HOST: crm-db
+      CRM_DB_PORT: "5432"
+      CRM_DB_APP_PASSWORD: ${CRM_DB_APP_PASSWORD:?set it in .env}
+      CRM_DB_OWNER_PASSWORD: ${CRM_DB_OWNER_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:${CUSTOMER_SERVICE_HOST_PORT:-8081}:8081"
+    depends_on:
+      crm-db: { condition: service_healthy }
+
+  policy-service:
+    <<: *java-service
+    build:
+      <<: *java-build
+      args: { SERVICE: policy-service }
+    image: edl/policy-service:dev
+    environment:
+      <<: *java-service-env
+      SERVER_PORT: "8082"
+      POLICY_DB_HOST: policy-db
+      POLICY_DB_PORT: "5432"
+      POLICY_DB_APP_PASSWORD: ${POLICY_DB_APP_PASSWORD:?set it in .env}
+      POLICY_DB_OWNER_PASSWORD: ${POLICY_DB_OWNER_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:${POLICY_SERVICE_HOST_PORT:-8082}:8082"
+    depends_on:
+      policy-db: { condition: service_healthy }
+
+  payment-service:
+    <<: *java-service
+    build:
+      <<: *java-build
+      args: { SERVICE: payment-service }
+    image: edl/payment-service:dev
+    environment:
+      <<: *java-service-env
+      SERVER_PORT: "8083"
+      PAYMENT_DB_HOST: payment-db
+      PAYMENT_DB_PORT: "5432"
+      PAYMENT_DB_APP_PASSWORD: ${PAYMENT_DB_APP_PASSWORD:?set it in .env}
+      PAYMENT_DB_OWNER_PASSWORD: ${PAYMENT_DB_OWNER_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:${PAYMENT_SERVICE_HOST_PORT:-8083}:8083"
+    depends_on:
+      payment-db: { condition: service_healthy }
+
+  claims-service:
+    <<: *java-service
+    build:
+      <<: *java-build
+      args: { SERVICE: claims-service }
+    image: edl/claims-service:dev
+    environment:
+      <<: *java-service-env
+      SERVER_PORT: "8084"
+      CLAIMS_DB_HOST: claims-db
+      CLAIMS_DB_PORT: "27017"
+      CLAIMS_DB_APP_PASSWORD: ${CLAIMS_DB_APP_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:${CLAIMS_SERVICE_HOST_PORT:-8084}:8084"
+    depends_on:
+      claims-db: { condition: service_healthy }

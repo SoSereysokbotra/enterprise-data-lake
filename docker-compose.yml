@@ -10,3 +10,4 @@ name: edl
 include:
   - infrastructure/compose/storage-${STORAGE_BACKEND:-seaweedfs}.yml
   - infrastructure/compose/sources.yml
+  - infrastructure/compose/apps.yml
