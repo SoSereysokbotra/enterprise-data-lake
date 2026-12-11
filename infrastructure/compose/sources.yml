@@ -1,0 +1,132 @@
+# Source-system databases (spec §4, §15.2). Included by the root docker-compose.yml;
+# started with the `sources` profile:
+#     docker compose --profile sources up -d --wait
+#
+# Three PostgreSQL databases (customer, policy, payment) and one MongoDB (claims).
+# Each is owned by its Spring Boot service (§4.7): the service's Flyway migrations
+# (or, for MongoDB, its startup index creation) create the schema. Nothing here
+# creates tables.
+#
+# Users are created ONCE, when a container initialises its empty data volume, by the
+# init scripts in infrastructure/postgres/init/ and infrastructure/mongo/init/ (spec §13):
+#     <db>_owner    schema owner, used only by Flyway
+#     <db>_app      the service at runtime (DML only)
+#     <db>_extract  the data platform's extractors (read-only)
+# Changing a password in .env afterwards does NOT change it in the database: either
+# ALTER ROLE by hand or remove the volume (docker compose down -v loses all data).
+#
+# Ports are published on 127.0.0.1 only, for the host-side extractors, tests and SQL
+# clients. Containers use the service names (crm-db:5432, claims-db:27017).
+
+x-postgres: &postgres
+  # Pinned by tag AND digest. Record changes in infrastructure/VERSIONS.md.
+  image: postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+  profiles: ["sources"]
+  configs:
+    - source: postgres_roles
+      target: /docker-entrypoint-initdb.d/01-roles.sh
+  healthcheck:
+    # -h 127.0.0.1: during first-time init the server listens on the Unix socket only,
+    # so this stays unhealthy until init (including the roles script) has finished.
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+    start_period: 20s
+  mem_limit: 256m
+  restart: unless-stopped
+
+services:
+  crm-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: crm_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set it in .env (copy .env.example)}
+      EDL_ROLE_PREFIX: crm
+      EDL_OWNER_PASSWORD: ${CRM_DB_OWNER_PASSWORD:?set it in .env}
+      EDL_APP_PASSWORD: ${CRM_DB_APP_PASSWORD:?set it in .env}
+      EDL_EXTRACT_PASSWORD: ${CRM_DB_EXTRACT_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:${CRM_DB_HOST_PORT:-5433}:5432"
+    volumes:
+      - crm-db-data:/var/lib/postgresql/data
+
+  policy-db:
+    <<: *postgres
+    # wal_level=logical: the policy outbox is captured by Debezium from M4 (spec §5.2).
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=4", "-c", "max_wal_senders=4"]
+    environment:
+      POSTGRES_DB: policy_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set it in .env (copy .env.example)}
+      EDL_ROLE_PREFIX: policy
+      EDL_OWNER_PASSWORD: ${POLICY_DB_OWNER_PASSWORD:?set it in .env}
+      EDL_APP_PASSWORD: ${POLICY_DB_APP_PASSWORD:?set it in .env}
+      EDL_EXTRACT_PASSWORD: ${POLICY_DB_EXTRACT_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:${POLICY_DB_HOST_PORT:-5434}:5432"
+    volumes:
+      - policy-db-data:/var/lib/postgresql/data
+
+  payment-db:
+    <<: *postgres
+    # wal_level=logical: payments are ingested by Debezium table CDC from M4 (spec §4.4, §5.2).
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=4", "-c", "max_wal_senders=4"]
+    environment:
+      POSTGRES_DB: payment_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set it in .env (copy .env.example)}
+      EDL_ROLE_PREFIX: payment
+      EDL_OWNER_PASSWORD: ${PAYMENT_DB_OWNER_PASSWORD:?set it in .env}
+      EDL_APP_PASSWORD: ${PAYMENT_DB_APP_PASSWORD:?set it in .env}
+      EDL_EXTRACT_PASSWORD: ${PAYMENT_DB_EXTRACT_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:${PAYMENT_DB_HOST_PORT:-5435}:5432"
+    volumes:
+      - payment-db-data:/var/lib/postgresql/data
+
+  claims-db:
+    # Pinned by tag AND digest. Record changes in infrastructure/VERSIONS.md.
+    image: mongo:8.0@sha256:a41c17abd625b1417858c7c316906cf295f219a8d2fa19340b96be04b3233908
+    profiles: ["sources"]
+    # WiredTiger's cache defaults to 50% of (RAM - 1 GB) of the whole VM, ignoring mem_limit.
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?set it in .env (copy .env.example)}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set it in .env}
+      MONGO_INITDB_DATABASE: claims_db
+      CLAIMS_DB_NAME: claims_db
+      CLAIMS_APP_PASSWORD: ${CLAIMS_DB_APP_PASSWORD:?set it in .env}
+      CLAIMS_EXTRACT_PASSWORD: ${CLAIMS_DB_EXTRACT_PASSWORD:?set it in .env}
+    configs:
+      - source: mongo_users
+        target: /docker-entrypoint-initdb.d/01-users.js
+    ports:
+      - "127.0.0.1:${CLAIMS_DB_HOST_PORT:-27017}:27017"
+    volumes:
+      - claims-db-data:/data/db
+    healthcheck:
+      # ping needs no authentication. During first-time init the image runs a temporary
+      # mongod bound to 127.0.0.1 only; the real one binds all interfaces. Connecting via
+      # the container's hostname keeps this unhealthy until init (incl. the users script)
+      # has finished.
+      test: ["CMD-SHELL", "mongosh --quiet --host \"$$HOSTNAME\" --port 27017 --eval 'quit(db.adminCommand(\"ping\").ok ? 0 : 1)'"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    mem_limit: 512m
+    restart: unless-stopped
+
+volumes:
+  crm-db-data:
+  policy-db-data:
+  payment-db-data:
+  claims-db-data:
+
+configs:
+  postgres_roles:
+    file: ../postgres/init/01-roles.sh
+  mongo_users:
+    file: ../mongo/init/01-users.js

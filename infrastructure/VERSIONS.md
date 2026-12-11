@@ -8,6 +8,8 @@ Update this file **in the same commit** as any version change, and record why.
 | Component | Image | Tag | Digest | Pinned on | Notes |
 |---|---|---|---|---|---|
 | Object storage (active backend, ADR-002) | `chrislusf/seaweedfs` | `4.57` | `sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f` | 2026-12-11 | Replaces MinIO (no pullable community image; ADR-002 amendment). Measured idle RSS ≈ 129 MiB with 5 empty buckets. |
+| Source databases: customer, policy, payment (§15.4.5) | `postgres` | `17-alpine` (17.12) | `sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67` | 2026-12-11 | Same image for all three. Measured idle ≈ 31–37 MiB each. |
+| Source database: claims (§15.4.5) | `mongo` | `8.0` (8.0.40) | `sha256:a41c17abd625b1417858c7c316906cf295f219a8d2fa19340b96be04b3233908` | 2026-12-11 | WiredTiger cache capped at 0.25 GB. Measured idle ≈ 200 MiB. |
 
 ## Host toolchain (developer machine)
 
@@ -17,4 +19,4 @@ Update this file **in the same commit** as any version change, and record why.
 | uv | 0.13.x | Runs scripts and manages the Python environment |
 | JDK | Eclipse Temurin 21 (LTS) | ADR-023; exact update recorded when the Maven build lands (step 4) |
 
-Still to be pinned, at the start of the step that introduces them: Maven Wrapper, Spring Boot, springdoc, Testcontainers (step 4); PostgreSQL and MongoDB images (step 3).
+Still to be pinned, at the start of the step that introduces them: Maven Wrapper, Spring Boot, springdoc, Testcontainers (step 4).
