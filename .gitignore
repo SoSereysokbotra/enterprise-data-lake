@@ -12,6 +12,9 @@ infrastructure/storage/*/generated/
 # ---- Raw public datasets: never committed (§13, §4.6.3) ----
 data/external/
 
+# ---- Generator ground-truth manifests: local run output (§4.6.6) ----
+data/generator/
+
 # ---- Python ----
 __pycache__/
 *.py[cod]
