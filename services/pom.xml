@@ -22,6 +22,7 @@
     <modules>
         <!-- Later services add themselves here in their own milestone step. -->
         <module>common</module>
+        <module>customer-service</module>
     </modules>
 
     <properties>
