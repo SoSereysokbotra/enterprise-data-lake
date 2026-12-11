@@ -11,7 +11,7 @@ Usage (from the repository root, with the `lake` profile running):
     uv run scripts/init_object_store.py
 
 Configuration comes from the environment, or from `.env` if present:
-    S3_ENDPOINT_HOST     endpoint as seen from the host (e.g. http://localhost:9000);
+    S3_ENDPOINT_HOST     endpoint as seen from the host (e.g. http://127.0.0.1:9000);
                          falls back to S3_ENDPOINT (the in-network address)
     S3_REGION, S3_PATH_STYLE_ACCESS
     S3_ADMIN_ACCESS_KEY, S3_ADMIN_SECRET_KEY   bootstrap credentials; no component uses them

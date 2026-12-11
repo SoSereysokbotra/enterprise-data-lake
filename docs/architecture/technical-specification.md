@@ -1232,7 +1232,7 @@ These are the plans that Milestone 1 (storage, Maven) and Milestones 2 to 4 (Spa
 | `BUCKET_LANDING`, `BUCKET_BRONZE`, `BUCKET_SILVER`, `BUCKET_GOLD`, `BUCKET_PLATFORM` | `landing`, `bronze`, `silver`, `gold`, `platform` | One bucket per layer (ADR-024, §6.1). Code reads the names from these variables. |
 | `S3_ACCESS_KEY_<COMPONENT>` / `S3_SECRET_KEY_<COMPONENT>` | One key pair per component (§13); `<COMPONENT>` is the `env_id` in `infrastructure/storage/access-matrix.yaml` (`FILE_DROP`, `INGESTION`, `SPARK_BATCH`, `SPARK_STREAMING`, `MAINTENANCE`, `TRINO`) | Never committed |
 | `S3_ADMIN_ACCESS_KEY` / `S3_ADMIN_SECRET_KEY` | Bootstrap admin identity | Used only by `scripts/init_*` (buckets, users). SeaweedFS reads it from its `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` environment variables, so anonymous access is rejected from the very first start. No application component uses it. |
-| `S3_ENDPOINT_HOST` | `http://localhost:9000` | The same store as seen from the host, for scripts run outside Docker. Containers always use `S3_ENDPOINT`. |
+| `S3_ENDPOINT_HOST` | `http://127.0.0.1:9000` | The same store as seen from the host, for scripts run outside Docker. Containers always use `S3_ENDPOINT`. Use `127.0.0.1`, not `localhost`: on Windows, `localhost` tries IPv6 first and adds about 2 s to every new connection (measured: the conformance suite took 280 s instead of a few seconds). |
 | `S3_HOST_PORT` | `9000` | Host port the S3 API is published on, bound to `127.0.0.1` only |
 
 **SeaweedFS hardening (verified in step 2):**
