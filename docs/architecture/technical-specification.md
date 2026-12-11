@@ -3,7 +3,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft v0.7, for review |
+| **Status** | Draft v0.8, for review |
 | **Date** | 2026-12-11 |
 | **Changes in v0.2** | Hybrid data strategy: synthetic generator plus optional public datasets (Kaggle or open data) for calibration and seeding (§4.6, ADR-016). External file-based source added (§5.5, ADR-017). Q4 decided. |
 | **Changes in v0.3** | **Spring Boot application layer (required).** The four source systems become Spring Boot services that own their databases (§4.7). Claims are ingested through a paginated, rate-limited Claims API (§5.1). `policy-service` publishes domain events with the transactional outbox pattern (§5.2). A new `data-api-service` serves Gold data and backs the management dashboard (§7.6). The generator becomes a traffic simulator with a separate "legacy import" path (§4.6.8). ADR-018 to ADR-022. Q2 and Q9 decided; Q13 added. |
@@ -11,6 +11,7 @@
 | **Changes in v0.5** | **Q14 decided: one bucket per layer** (`landing`, `bronze`, `silver`, `gold`, `platform`) with bucket-scoped permissions generated from a single access matrix (ADR-024 **Accepted**). Updated: §6.1 layout and access matrix, all storage paths (§5.1, §5.2, §5.5, §6.5), §13, §15.4.1–15.4.2 (bucket variables, Iceberg namespace locations). No open question now blocks Milestone 1. |
 | **Changes in v0.6** | **ADR-002 fallback triggered:** the MinIO community image is no longer available, so **SeaweedFS (`chrislusf/seaweedfs:4.57`, digest-pinned) is the active backend**. MinIO is recorded as unavailable, and no standby backend is maintained (Garage is the recorded candidate if SeaweedFS ever hits a trigger). Updated: §3.2, §6.1, §13, §14 CI, §15.3, §15.4.1, §15.4.4, §16, §17 Q1, §18 M1/M4 criteria; ADR-002 amended; ADR-024 wording changed to "active backend". |
 | **Changes in v0.7** | **Recorded from the M1 service build.** Precise lifecycle rules and error codes for the four services, where §4.3–§4.5 left them open (§4.7.1); `GET` by id on every service; `POST /v1/policies/{id}/expire`. Timestamp precision of service responses (§4.1). Service ports and the `apps` profile (new §15.4.6); measured service memory (§15.2, §15.4.4). Test stack is JUnit 6 under Spring Boot 4 (§4.7). |
+| **Changes in v0.8** | **Recorded from the M1 generator build.** Generator modes as built, with measured sizes and `inject-defects` as a later legacy batch import (§4.6.2). The as-of date is part of the determinism key; duplicate deliveries are injected by extraction tests, not into the sources (§4.6.6). Realism checks skip, rather than pass, when the sample is too small to judge (§4.6.7). Legacy-path credentials, identity reservation and timestamps (§4.6.8, §13). The generator runs on the host, not in compose (§15.2). |
 | **Source** | [project.md](../../project.md) |
 | **Scope** | Requirements, components, data contracts, architecture decisions and milestone acceptance criteria. No implementation yet. |
 
@@ -399,12 +400,12 @@ Public data's role is to make the synthetic data **realistic**, not to replace i
 
 | Mode | Purpose |
 |---|---|
-| `seed --size {small,medium,large} [--profile <name>]` | Bulk initial load through the **legacy import path** (direct database writes, §4.6.8). Small: 10k customers / ~200k payments. Medium: 100k / ~2M. Large: benchmark sizes (Section 18, M3). |
-| `seed --from-dataset <name>` | Optional: build the starting history from a public dataset (§4.6.4) |
+| `seed --size {small,medium,large} [--profile <name>]` | Bulk initial load through the **legacy import path** (direct database writes, §4.6.8). Sizes are customer counts: small 10k, medium 100k, large 500k (`--customers N` for any other). Measured in M1, small = 10k customers, ~23k policies, ~158k payments, ~1.9k claims, loaded in ~20 s. The databases must be empty, or `--reset` deletes their rows first. `--no-defects` gives a clean dataset. |
+| `seed --from-dataset <name>` | Optional: build the starting history from a public dataset (§4.6.4). **Not built yet:** waits for Q11/Q12. |
 | `simulate --rate N/s [--profile <name>]` | Continuous realistic traffic **through the Spring Boot service APIs** (sign-ups, policy sales, payments, claims and their lifecycles), to drive incremental batch and CDC |
-| `calibrate --dataset <name>` | Fit a profile from a downloaded public dataset (§4.6.3) |
-| `report` | Compare generated data with its profile (realism check, §4.6.7) |
-| `inject-defects` | Applies the configured defect rates (§4.6.6) |
+| `calibrate --dataset <name>` | Fit a profile from a downloaded public dataset (§4.6.3). **Not built yet:** waits for Q11. |
+| `report [--manifest <file>]` | Compare the data in the databases with its profile (realism check, §4.6.7), read-only. With a seed manifest, also check that row counts match it. |
+| `inject-defects [--customers N] [--rate R]` | A later **legacy batch import**: N new customers with their history, at the profile's defect rates (or `R` for every defect type). Every row's `created_at` / `updated_at` is the import time, so incremental extraction picks the batch up. |
 
 #### 4.6.3 Statistical profiles and calibration
 
@@ -478,7 +479,7 @@ Writes go to each service or database **independently**, with no distributed tra
 
 #### 4.6.6 Determinism and defect injection
 
-All randomness comes from a single configurable seed, so the same seed, profile and size always produce the same data. This keeps tests and benchmarks repeatable.
+All randomness comes from a single configurable seed, so the same seed, profile, size and **as-of date** always produce the same data. This keeps tests and benchmarks repeatable. Each customer has its own random streams derived from the seed, and defects draw from a separate stream, so a run with defects differs from a clean run only in the defective values. Nothing is generated on or after the as-of date (00:00 UTC, default today); timestamps have millisecond precision. Through the legacy path the identities also match, provided the database is fresh (§4.6.8).
 
 Defects injected by default (configurable):
 
@@ -490,17 +491,19 @@ Defects injected by default (configurable):
 | Implausible date of birth (future, or age < 18 or > 110) | 0.5% | Quarantined (`CUS-003`) |
 | Policy `end_date < start_date` | 0.3% | Quarantined (`POL-002`) |
 | Orphan reference (policy → nonexistent customer) | 0.5% | Flagged, re-checked, escalated after 24 h (Section 8.3) |
-| Duplicate delivery of the same record version | 1% | Deduplicated in Silver |
-| `approved_amount > claim_amount` | 0.3% | Quarantined (`CLM-002`) |
+| Duplicate delivery of the same record version (injected by the extraction and streaming tests: a source table cannot hold the same row twice) | test-only | Deduplicated in Silver |
+| `approved_amount > claim_amount` (rate among approved or paid claims) | 0.3% | Quarantined (`CLM-002`) |
 | Malformed CDC payload (injected into Kafka directly in tests) | test-only | Sent to the DLQ |
 
-The generator **logs a ground-truth manifest** of what it injected. Tests compare the DQ results against this manifest (Section 14).
+The generator **logs a ground-truth manifest** of what it injected. Tests compare the DQ results against this manifest (Section 14). Each run writes one JSON Lines file to `data/generator/manifests/` (git-ignored): a `run` line (command, profile, seed, as-of date, write path), one `defect` line per defect (record, field, value written, expected handling), `written` lines with the identity ranges each table received, and an `end` line with row counts. Rates apply per customer (email, birth date), per policy row (orphan, end date) or per approved claim. `simulate` logs the API-path defects (messy or malformed emails, the only ones the v1 APIs accept) the same way.
 
 #### 4.6.7 Realism check
 
 `generator report` compares a generated dataset with its profile: quantiles of numeric distributions, category shares and rates. A CI test fails if:
 - a quantile deviates by more than **5%**, or
-- a category share deviates by more than **2 percentage points**.
+- a category share or a rate (claim frequency, approval rate, late-payment share) deviates by more than **2 percentage points**.
+
+A check whose sampling error is too large to judge (three standard errors exceed its tolerance) is reported as **skipped**, with the sample size it needs, never as passed. At small size this skips most claim-level quantiles. Profile parameters the sources cannot reveal (product lines per customer, the individual payment-behaviour segments, lead times between unstored events) are listed as not checked. Claim processing time is measured only on claims old enough that even the slowest has been decided, and the late-payment share only on instalments whose outcome is known, so recent data does not bias them.
 
 This proves the generator does what its profile says. The report is saved in `docs/data-sources.md` for each profile used in benchmarks.
 
@@ -516,6 +519,13 @@ Why there are two paths:
 - Bulk-seeding millions of rows over REST is too slow for benchmarks.
 
 Every row written by the legacy path is marked in the generator's ground-truth manifest, so tests can tell where each defect came from.
+
+How the legacy path writes (M1):
+- **Credentials:** `<db>_app` and `claims_app`, like an old import script holding the application's credentials (§13). It never uses the owner or superuser roles. `report` and `simulate` read with the `_extract` roles.
+- **Identities** are reserved from the databases: `nextval` on each table's identity sequence and `$inc` on the `counters` documents claims-service numbers claims from. The services then keep numbering after the imported rows, so the two paths never collide. Reserved values are not reused, so numbering may have gaps.
+- **Atomicity:** each PostgreSQL database is loaded in one transaction, committed at the end. Claims inserted by a failed run are deleted again.
+- **Timestamps:** `seed` keeps the history's own `created_at` / `updated_at` (the system appears to have run for years); `inject-defects` stamps them with the import time.
+- **Documents** have the shape claims-service writes: same field names, `Int64` ids, `Decimal128` amounts, BSON dates, null fields omitted.
 
 ### 4.7 Business services (Spring Boot)
 
@@ -1110,7 +1120,7 @@ An engineer-facing web UI that reads **only real data** from Prometheus, `platfo
 | Concern | Control |
 |---|---|
 | Secrets | `.env` (git-ignored) plus a committed `.env.example`; no secrets in code, DAGs or compose files. Azure phase: Key Vault and Managed Identity. |
-| Source DB access | Three roles per PostgreSQL source (§15.4.5): `<db>_owner` owns the schema and is used **only by Flyway**; the service connects as `<db>_app` (DML only, no DDL); the data platform uses `<db>_extract` (SELECT only, sessions read-only by default). MongoDB: `claims_app` (readWrite) and `claims_extract` (read), both limited to `claims_db`. The maintenance databases are superuser-only. The Debezium user has `REPLICATION` plus `SELECT` on `payments` (payment DB) and `outbox` (policy DB) only. |
+| Source DB access | Three roles per PostgreSQL source (§15.4.5): `<db>_owner` owns the schema and is used **only by Flyway**; the service connects as `<db>_app` (DML only, no DDL); the data platform uses `<db>_extract` (SELECT only, sessions read-only by default). MongoDB: `claims_app` (readWrite) and `claims_extract` (read), both limited to `claims_db`. The maintenance databases are superuser-only. The Debezium user has `REPLICATION` plus `SELECT` on `payments` (payment DB) and `outbox` (policy DB) only. The generator's legacy import path writes as `<db>_app` / `claims_app`; its read-only commands use the `_extract` roles (§4.6.8). |
 | Service APIs | Write endpoints require a `simulator` API key; the Claims extraction API requires a separate `extractor` key with read-only scope. Admin and chaos endpoints are enabled only under the `chaos` profile and require an `admin` key. |
 | Data API | Spring Security API keys → roles (`analyst`, `support_agent`, `platform`); PII access is role-gated and audit-logged (§7.6); Trino user restricted to Gold (plus a separate audited path for the unmasked email). |
 | Object storage | One bucket per layer, with **bucket-scoped** permissions per component, following the access matrix in §6.1 (ADR-024). The matrix is defined once in `infrastructure/storage/access-matrix.yaml` and generated into the active backend's format (SeaweedFS `s3.json` identities). Conformance item 8 (§15.4.1) tests every cell. |
@@ -1163,7 +1173,7 @@ Not everything runs at once. Services are grouped into compose profiles.
 
 | Profile | Services | Approx. RAM (to be measured in M1) |
 |---|---|---|
-| `sources` | 3 × Postgres, MongoDB, generator | ~1.0 GB (databases measured idle in M1: ≈ 310 MiB; generator not yet built) |
+| `sources` | 3 × Postgres, MongoDB | ~1.0 GB (databases measured idle in M1: ≈ 310 MiB). The generator runs on the host (`uv run python -m generator`), not in compose. |
 | `apps` | `customer-service`, `policy-service`, `payment-service`, `claims-service` (≤ 350 MB each) | ~1.4 GB (measured in M1 after a smoke test: ≈ 1.05 GiB, 210–292 MiB each) |
 | `lake` | Object storage, `platform_meta` Postgres | ~0.5 GB |
 | `spark` | Spark master + 1 worker (2 cores, 2–3 GB) | ~3.0 GB |
