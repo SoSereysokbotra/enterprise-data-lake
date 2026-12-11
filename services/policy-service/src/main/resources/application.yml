@@ -1,0 +1,54 @@
+# policy-service (spec §4.3, §4.7). Secrets come from the environment only (§13).
+# In Docker, compose passes them from .env; on the host, use the `local` profile.
+
+spring:
+  application:
+    name: policy-service
+  threads:
+    virtual:
+      enabled: true                       # I/O-bound service; keeps thread memory low (§4.7)
+  datasource:
+    # The service runs as policy_app: DML only, no DDL (§13, §15.4.5).
+    url: jdbc:postgresql://${POLICY_DB_HOST:127.0.0.1}:${POLICY_DB_PORT:5434}/policy_db
+    username: policy_app
+    password: ${POLICY_DB_APP_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+  flyway:
+    # Migrations run as the schema owner, the only role allowed to change the schema.
+    user: policy_owner
+    password: ${POLICY_DB_OWNER_PASSWORD}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate                  # Flyway owns the schema; Hibernate only checks it
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC                  # §4.1: every timestamp in UTC
+
+server:
+  port: ${SERVER_PORT:8082}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true                     # /actuator/health/readiness for the compose healthcheck (§15.4.4)
+
+springdoc:
+  api-docs:
+    version: openapi_3_1
+
+nexus:
+  security:
+    api-keys:
+      # A blank key disables that role: every request presenting a key for it gets 401.
+      simulator: ${SIMULATOR_API_KEY:}
+      extractor: ${EXTRACTOR_API_KEY:}
+      admin: ${ADMIN_API_KEY:}
