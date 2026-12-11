@@ -1088,7 +1088,7 @@ An engineer-facing web UI that reads **only real data** from Prometheus, `platfo
 | Concern | Control |
 |---|---|
 | Secrets | `.env` (git-ignored) plus a committed `.env.example`; no secrets in code, DAGs or compose files. Azure phase: Key Vault and Managed Identity. |
-| Source DB access | Each service connects with its **own application user** (DML on its own schema only; schema changes only via Flyway). The data platform uses a **separate read-only extraction user** per source DB. The Debezium user has `REPLICATION` plus `SELECT` on `payments` (payment DB) and `outbox` (policy DB) only. |
+| Source DB access | Three roles per PostgreSQL source (§15.4.5): `<db>_owner` owns the schema and is used **only by Flyway**; the service connects as `<db>_app` (DML only, no DDL); the data platform uses `<db>_extract` (SELECT only, sessions read-only by default). MongoDB: `claims_app` (readWrite) and `claims_extract` (read), both limited to `claims_db`. The maintenance databases are superuser-only. The Debezium user has `REPLICATION` plus `SELECT` on `payments` (payment DB) and `outbox` (policy DB) only. |
 | Service APIs | Write endpoints require a `simulator` API key; the Claims extraction API requires a separate `extractor` key with read-only scope. Admin and chaos endpoints are enabled only under the `chaos` profile and require an `admin` key. |
 | Data API | Spring Security API keys → roles (`analyst`, `support_agent`, `platform`); PII access is role-gated and audit-logged (§7.6); Trino user restricted to Gold (plus a separate audited path for the unmasked email). |
 | Object storage | One bucket per layer, with **bucket-scoped** permissions per component, following the access matrix in §6.1 (ADR-024). The matrix is defined once in `infrastructure/storage/access-matrix.yaml` and generated into the active backend's format (SeaweedFS `s3.json` identities). Conformance item 8 (§15.4.1) tests every cell. |
@@ -1141,7 +1141,7 @@ Not everything runs at once. Services are grouped into compose profiles.
 
 | Profile | Services | Approx. RAM (to be measured in M1) |
 |---|---|---|
-| `sources` | 3 × Postgres, MongoDB, generator | ~1.0 GB |
+| `sources` | 3 × Postgres, MongoDB, generator | ~1.0 GB (databases measured idle in M1: ≈ 310 MiB; generator not yet built) |
 | `apps` | `customer-service`, `policy-service`, `payment-service`, `claims-service` (≤ 350 MB each) | ~1.4 GB |
 | `lake` | Object storage, `platform_meta` Postgres | ~0.5 GB |
 | `spark` | Spark master + 1 worker (2 cores, 2–3 GB) | ~3.0 GB |
@@ -1194,6 +1194,8 @@ enterprise-data-lake/
 │   ├── storage/
 │   │   ├── access-matrix.yaml      # single source of truth for bucket permissions (§6.1)
 │   │   └── seaweedfs/              # the ONLY backend-specific config, generated from the matrix
+│   ├── postgres/init/         # source-DB role script, run once per volume (§15.4.5)
+│   ├── mongo/init/            # claims-DB users script, run once per volume (§15.4.5)
 │   ├── docker/                # custom images (spark w/ iceberg + hadoop-aws jars, java-service template)
 │   ├── monitoring/            # prometheus, alert rules, grafana provisioning
 │   └── VERSIONS.md
@@ -1363,6 +1365,23 @@ spark.sql.defaultCatalog                        lake
 - **Memory:** container `mem_limit: 384m` with `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=65 -XX:+UseSerialGC"`. This targets ≤ 350 MB RSS, matching the `apps` budget in §15.2. SerialGC is the lowest-overhead collector for small heaps.
 - **Health:** compose `healthcheck` on `/actuator/health/readiness`.
 - **`VERSIONS.md` records** Temurin 21 (exact update), the Maven Wrapper's Maven version, Spring Boot, springdoc, Testcontainers, and the object-storage image (SeaweedFS tag and digest).
+
+#### 15.4.5 Source databases (`sources` profile)
+
+Defined in `infrastructure/compose/sources.yml`. Images are pinned by tag and digest in `infrastructure/VERSIONS.md`.
+
+| Service (in-network host) | Engine | Database | Host port (127.0.0.1 only) | Server settings |
+|---|---|---|---|---|
+| `crm-db` | PostgreSQL 17 | `crm_db` | `CRM_DB_HOST_PORT` (5433) | defaults |
+| `policy-db` | PostgreSQL 17 | `policy_db` | `POLICY_DB_HOST_PORT` (5434) | `wal_level=logical`, 4 slots / WAL senders (outbox CDC, §5.2) |
+| `payment-db` | PostgreSQL 17 | `payment_db` | `PAYMENT_DB_HOST_PORT` (5435) | `wal_level=logical`, 4 slots / WAL senders (table CDC, §4.4) |
+| `claims-db` | MongoDB 8.0 | `claims_db` | `CLAIMS_DB_HOST_PORT` (27017) | `--wiredTigerCacheSizeGB 0.25` (the default ignores `mem_limit`) |
+
+- **Users** are created by init scripts that run **once**, when a container initialises an empty volume: `infrastructure/postgres/init/01-roles.sh` (shared by the three PostgreSQL services) and `infrastructure/mongo/init/01-users.js`. Roles and privileges are listed in §13. Default privileges (`ALTER DEFAULT PRIVILEGES FOR ROLE <db>_owner`) give `<db>_app` and `<db>_extract` access to every table Flyway creates later, without per-migration grants.
+- **Passwords** come from `.env` (`POSTGRES_SUPERUSER_PASSWORD`, `<DB>_DB_{OWNER,APP,EXTRACT}_PASSWORD`, `MONGO_ROOT_*`, `CLAIMS_DB_{APP,EXTRACT}_PASSWORD`). Compose refuses to start if one is missing. Changing a password later does not change it in an existing database: alter the role by hand, or remove that service's volume.
+- **No tables are created here.** Schemas belong to the services (Flyway for PostgreSQL; index creation on startup for MongoDB, §4.7).
+- **Debezium's user and publications** (§13) are not created yet. They are set up in M4. Creating a `REPLICATION` role needs the superuser, so this cannot be a Flyway migration run as `<db>_owner`.
+- **Tests:** `tests/integration/sources/` checks every role against §13, as well as `wal_level` and the UTC server time zone.
 
 ---
 
