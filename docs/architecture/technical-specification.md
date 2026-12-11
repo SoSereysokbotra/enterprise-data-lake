@@ -1330,7 +1330,7 @@ spark.sql.defaultCatalog                        lake
 
 | Section | Content |
 |---|---|
-| `<parent>` | `org.springframework.boot:spring-boot-starter-parent`, pinned. It supplies dependency and plugin management. |
+| `<parent>` | `org.springframework.boot:spring-boot-starter-parent`, pinned to a **supported** Spring Boot 4.x line (version in `infrastructure/VERSIONS.md`). It supplies dependency and plugin management. |
 | `<properties>` | `java.version=21`, `maven.compiler.release=21`, `project.build.sourceEncoding=UTF-8`; versions for springdoc and Testcontainers |
 | `<modules>` | `common`, `customer-service`, `policy-service`, `payment-service`, `claims-service`, `data-api-service` |
 | `<dependencyManagement>` | Testcontainers BOM, springdoc, the internal `common` artifact |
@@ -1339,11 +1339,13 @@ spark.sql.defaultCatalog                        lake
 
 **Module `pom.xml`** files inherit from the parent. Typical dependencies:
 
+Artifact names follow Spring Boot 4, where each technology has its own starter and test starter (Flyway needs `spring-boot-starter-flyway`), and Testcontainers 2, where modules are named `testcontainers-<module>`. Spring Boot 4 uses **Jackson 3** (`tools.jackson.*`).
+
 | Module | Dependencies |
 |---|---|
-| All services | `common`; `spring-boot-starter-web`, `-validation`, `-actuator`, `-security`; `micrometer-registry-prometheus`; `springdoc-openapi-starter-webmvc-ui`; test: `spring-boot-starter-test`, `testcontainers` (`junit-jupiter`) |
-| `customer-`, `policy-`, `payment-service` | `spring-boot-starter-data-jpa`, `postgresql`, `flyway-core` + `flyway-database-postgresql`; test: Testcontainers `postgresql` |
-| `claims-service` | `spring-boot-starter-data-mongodb`; test: Testcontainers `mongodb` |
+| All services | `common`; `spring-boot-starter-webmvc`, `-validation`, `-actuator`, `-security`; `micrometer-registry-prometheus`; `springdoc-openapi-starter-webmvc-ui`; test: `spring-boot-starter-test`, `spring-boot-starter-webmvc-test`, `spring-boot-starter-security-test`, `spring-boot-testcontainers`, `testcontainers-junit-jupiter` |
+| `customer-`, `policy-`, `payment-service` | `spring-boot-starter-data-jpa`, `postgresql`, `spring-boot-starter-flyway` + `flyway-database-postgresql`; test: `spring-boot-starter-data-jpa-test`, `testcontainers-postgresql` |
+| `claims-service` | `spring-boot-starter-data-mongodb`; test: `testcontainers-mongodb` |
 | `data-api-service` | `trino-jdbc`, `spring-boot-starter-jdbc` (for `platform_meta`), `spring-boot-starter-cache` + Caffeine |
 
 **Commands**
