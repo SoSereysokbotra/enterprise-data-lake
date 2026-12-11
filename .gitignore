@@ -1,0 +1,40 @@
+# ---- Secrets and local-only configuration (spec §13) ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+kaggle.json
+
+# ---- Raw public datasets: never committed (§13, §4.6.3) ----
+data/external/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+*.egg-info/
+
+# ---- Java / Maven ----
+target/
+build/
+out/
+*.class
+*.iml
+.idea/
+.vscode/
+*.log
+**/logs/
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+desktop.ini

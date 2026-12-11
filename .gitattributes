@@ -1,0 +1,40 @@
+# Normalize everything to LF in the repository (spec §15.1, ADR-023).
+* text=auto eol=lf
+
+# LF is mandatory for files that run on Linux: scripts mounted into containers
+# and the Maven Wrapper break with CRLF.
+*.sh        text eol=lf
+*.bash      text eol=lf
+*.py        text eol=lf
+Dockerfile  text eol=lf
+Dockerfile.* text eol=lf
+*.dockerfile text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+*.json      text eol=lf
+*.sql       text eol=lf
+*.conf      text eol=lf
+*.properties text eol=lf
+*.md        text eol=lf
+*.txt       text eol=lf
+mvnw        text eol=lf
+.mvn/wrapper/* text eol=lf
+
+# The one exception: the Windows Maven Wrapper must keep CRLF (ADR-023).
+*.cmd       text eol=crlf
+
+# Never touch binaries.
+*.parquet   binary
+*.avro      binary
+*.orc       binary
+*.gz        binary
+*.zip       binary
+*.jar       binary
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.gif       binary
+*.ico       binary
+*.pdf       binary
+*.woff      binary
+*.woff2     binary
