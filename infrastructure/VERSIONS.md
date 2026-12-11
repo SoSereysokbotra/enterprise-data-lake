@@ -17,6 +17,14 @@ Update this file **in the same commit** as any version change, and record why.
 |---|---|---|
 | Python | 3.12 (via `uv`, pinned in `.python-version`) | Must match what the chosen Spark version supports (§15.1) |
 | uv | 0.13.x | Runs scripts and manages the Python environment |
-| JDK | Eclipse Temurin 21 (LTS) | ADR-023; exact update recorded when the Maven build lands (step 4) |
+| JDK | Eclipse Temurin 21.0.13.1+2 (LTS) | ADR-023; installed as `jdk-21.0.13.10002-hotspot`. The enforcer in `services/pom.xml` rejects any other JDK. Pinned 2026-12-11. |
 
-Still to be pinned, at the start of the step that introduces them: Maven Wrapper, Spring Boot, springdoc, Testcontainers (step 4).
+## Java build (`services/`, §15.4.3)
+
+| Component | Version | Pinned in | Notes |
+|---|---|---|---|
+| Maven (Maven Wrapper) | 3.9.16 | `services/.mvn/wrapper/maven-wrapper.properties` | `only-script` wrapper, distribution SHA-256 pinned; no global Maven install needed. |
+| Spring Boot | 3.5.16 | `services/pom.xml` | Latest stable 3.x. Spring Boot 4.x exists but ADR-023 and §15.4.3 call for the 3.x parent. |
+| springdoc-openapi | 2.10.1 | `services/pom.xml` | 2.x line, built against Spring Boot 3.5.16. |
+| Testcontainers | 1.21.4 | `services/pom.xml` | BOM imported into `dependencyManagement`; same version Spring Boot 3.5.16 manages. |
+| JaCoCo | 0.8.16 | `services/pom.xml` | Coverage report plus the ≥ 70% line check on domain/service packages (§14). |
