@@ -3,12 +3,13 @@
 
 | | |
 |---|---|
-| **Status** | Draft v0.5, for review |
+| **Status** | Draft v0.6, for review |
 | **Date** | 2026-12-11 |
 | **Changes in v0.2** | Hybrid data strategy: synthetic generator plus optional public datasets (Kaggle or open data) for calibration and seeding (§4.6, ADR-016). External file-based source added (§5.5, ADR-017). Q4 decided. |
 | **Changes in v0.3** | **Spring Boot application layer (required).** The four source systems become Spring Boot services that own their databases (§4.7). Claims are ingested through a paginated, rate-limited Claims API (§5.1). `policy-service` publishes domain events with the transactional outbox pattern (§5.2). A new `data-api-service` serves Gold data and backs the management dashboard (§7.6). The generator becomes a traffic simulator with a separate "legacy import" path (§4.6.8). ADR-018 to ADR-022. Q2 and Q9 decided; Q13 added. |
 | **Changes in v0.4** | **Decisions approved:** Q1: MinIO by default, SeaweedFS as fallback, S3 API only (ADR-002 **Accepted**). Q3: CDC Bronze tables are append-only Apache Iceberg (ADR-003 **Accepted**, amended). Q13: Java 21 LTS with Maven (ADR-023 **Accepted**). New §15.4 configuration plans covering storage, Spark/Iceberg and the Maven build. ADR files created in `docs/decisions/`. Q14 (bucket layout) raised by the storage decision. |
 | **Changes in v0.5** | **Q14 decided: one bucket per layer** (`landing`, `bronze`, `silver`, `gold`, `platform`) with bucket-scoped permissions generated from a single access matrix (ADR-024 **Accepted**). Updated: §6.1 layout and access matrix, all storage paths (§5.1, §5.2, §5.5, §6.5), §13, §15.4.1–15.4.2 (bucket variables, Iceberg namespace locations). No open question now blocks Milestone 1. |
+| **Changes in v0.6** | **ADR-002 fallback triggered:** the MinIO community image is no longer available, so **SeaweedFS (`chrislusf/seaweedfs:4.57`, digest-pinned) is the active backend**. MinIO is recorded as unavailable, and no standby backend is maintained (Garage is the recorded candidate if SeaweedFS ever hits a trigger). Updated: §3.2, §6.1, §13, §14 CI, §15.3, §15.4.1, §15.4.4, §16, §17 Q1, §18 M1/M4 criteria; ADR-002 amended; ADR-024 wording changed to "active backend". |
 | **Source** | [project.md](../../project.md) |
 | **Scope** | Requirements, components, data contracts, architecture decisions and milestone acceptance criteria. No implementation yet. |
 
@@ -197,7 +198,7 @@ flowchart LR
 | Calibration tool (`generator calibrate`) | Fits a generator profile from a downloaded public dataset; records provenance and licence | Run at generator runtime, or commit raw public data | M1 (optional) |
 | Python batch extractors | Incremental extraction from the Customer DB, Policy DB and Claims DB; land raw data in Bronze; record batch metadata | Clean or transform data | M1 |
 | File ingestion job | Picks up external files from the landing zone; validates them against a contract; lands them in Bronze; archives or rejects each file | Transform data | M2 |
-| Object storage: MinIO (default), SeaweedFS (fallback); ADR-002 | Store all lake files, Iceberg data and metadata, and Spark checkpoints; accessed **only through the S3 API** | Act as the source of truth for metadata (the catalog does that) | M1 |
+| Object storage: SeaweedFS (active backend; MinIO unavailable since 2026-12-11); ADR-002 | Store all lake files, Iceberg data and metadata, and Spark checkpoints; accessed **only through the S3 API** | Act as the source of truth for metadata (the catalog does that) | M1 |
 | `platform_meta` DB | Watermarks, batch runs, DQ results, dataset registry; also feeds the dashboard | Hold business data | M1 |
 | Apache Spark (batch) | Bronze → Silver → Gold transformations, DQ checks, table maintenance | Extract from sources | M3 (M2 may use local PySpark) |
 | Apache Iceberg | Table format for Silver and Gold: ACID `MERGE`, snapshots, schema evolution, time travel | — | M2 |
@@ -211,7 +212,7 @@ flowchart LR
 | Hive (HiveServer2) | SQL serving on the Hadoop stack | — | M7 |
 | Prometheus, Grafana, Alertmanager | Metrics collection, dashboards, alerts | — | M6 |
 | Apache NiFi | Visual-flow ingestion proof of concept, compared against Python (Section 5.4) | Replace Python ingestion | M5/M6 |
-| HDFS / YARN | Alternative storage and resource manager deployment | Run at the same time as MinIO on the laptop | M7 |
+| HDFS / YARN | Alternative storage and resource manager deployment | Run at the same time as the S3 object store on the laptop | M7 |
 
 ### 3.3 Ingestion ownership rule
 
@@ -707,7 +708,7 @@ Bucket names come from environment variables (`BUCKET_LANDING`, `BUCKET_BRONZE`,
 | Trino | – | R (debugging CDC Bronze) | R | R | – |
 | `data-api-service` | – (reads only through Trino) | – | – | – | – |
 
-**Retention is enforced by platform jobs**, not by bucket lifecycle rules, because lifecycle features differ between MinIO and SeaweedFS (§6.6).
+**Retention is enforced by platform jobs**, not by bucket lifecycle rules, because lifecycle features differ between S3-compatible backends and are not part of the portable S3 subset the platform relies on (§6.6).
 
 Per-bucket capacity metrics also show storage use per layer, with no extra work (§12.1).
 
@@ -1090,7 +1091,7 @@ An engineer-facing web UI that reads **only real data** from Prometheus, `platfo
 | Source DB access | Each service connects with its **own application user** (DML on its own schema only; schema changes only via Flyway). The data platform uses a **separate read-only extraction user** per source DB. The Debezium user has `REPLICATION` plus `SELECT` on `payments` (payment DB) and `outbox` (policy DB) only. |
 | Service APIs | Write endpoints require a `simulator` API key; the Claims extraction API requires a separate `extractor` key with read-only scope. Admin and chaos endpoints are enabled only under the `chaos` profile and require an `admin` key. |
 | Data API | Spring Security API keys → roles (`analyst`, `support_agent`, `platform`); PII access is role-gated and audit-logged (§7.6); Trino user restricted to Gold (plus a separate audited path for the unmasked email). |
-| Object storage | One bucket per layer, with **bucket-scoped** permissions per component, following the access matrix in §6.1 (ADR-024). The matrix is defined once in `infrastructure/storage/access-matrix.yaml` and generated into each backend's policy format. Conformance item 8 (§15.4.1) tests every cell on both backends. |
+| Object storage | One bucket per layer, with **bucket-scoped** permissions per component, following the access matrix in §6.1 (ADR-024). The matrix is defined once in `infrastructure/storage/access-matrix.yaml` and generated into the active backend's format (SeaweedFS `s3.json` identities). Conformance item 8 (§15.4.1) tests every cell. |
 | Public datasets | Licence and PII checked before first use and recorded in `docs/data-sources.md` with attribution. Raw downloads live in git-ignored `data/external/`. The Kaggle API token comes from the environment or `~/.kaggle/kaggle.json` and is never committed. |
 | PII | Data is synthetic only. Silver keeps PII columns (`email`, `phone`, `date_of_birth`, `address_line`). Gold exposes only masked or derived values, such as `email_masked` and `age_band`. Access to Silver PII is restricted to the Spark role in Trino. |
 | Network | All services on an internal Docker network; only UIs are exposed, on localhost. |
@@ -1121,7 +1122,7 @@ An engineer-facing web UI that reads **only real data** from Prometheus, `platfo
 - **Python:** `ruff` lint and format, `mypy` (lenient), unit and contract tests.
 - **Java:** `actions/setup-java` (Temurin 21, Maven cache). On every push: `./mvnw -B -ntp test`. On pull requests: `./mvnw -B -ntp verify`, which adds Testcontainers integration tests, the JaCoCo coverage check, OpenAPI export and diff against `contracts/`, and the Docker image build.
 
-Both jobs run on every push. Python integration tests and the object-store conformance suite (§15.4.1, against MinIO) run on pull requests.
+Both jobs run on every push. Python integration tests and the object-store conformance suite (§15.4.1, against SeaweedFS) run on pull requests.
 
 ---
 
@@ -1189,10 +1190,10 @@ enterprise-data-lake/
 ├── orchestration/dags/
 ├── serving/                   # trino catalogs, hive DDL, superset assets
 ├── infrastructure/
-│   ├── compose/               # compose files per profile, incl. storage-minio.yml / storage-seaweedfs.yml
+│   ├── compose/               # compose files per profile, incl. storage-seaweedfs.yml (active backend)
 │   ├── storage/
 │   │   ├── access-matrix.yaml      # single source of truth for bucket permissions (§6.1)
-│   │   └── {minio,seaweedfs}/      # the ONLY backend-specific config, generated from the matrix
+│   │   └── seaweedfs/              # the ONLY backend-specific config, generated from the matrix
 │   ├── docker/                # custom images (spark w/ iceberg + hadoop-aws jars, java-service template)
 │   ├── monitoring/            # prometheus, alert rules, grafana provisioning
 │   └── VERSIONS.md
@@ -1216,26 +1217,27 @@ Changes from project.md:
 
 These are the plans that Milestone 1 (storage, Maven) and Milestones 2 to 4 (Spark, Iceberg, Trino) implement. Exact versions are pinned in `infrastructure/VERSIONS.md` at the start of each milestone.
 
-#### 15.4.1 Object storage: MinIO default, SeaweedFS fallback (ADR-002)
+#### 15.4.1 Object storage: SeaweedFS active, S3 API only (ADR-002)
+
+> **v0.6 amendment (2026-12-11).** The MinIO community image became unavailable (repository archived, no anonymous pull, the 2025-10 security release never published as an image). The first fallback trigger in ADR-002 is therefore met: **SeaweedFS is the active backend**, MinIO is recorded as unavailable, and **no standby backend is maintained**. Details and evidence: [ADR-002 amendment](../decisions/ADR-002-object-storage.md). Everything below applies to the **active backend**; the conformance suite stays endpoint-agnostic (`S3_ENDPOINT` / `STORAGE_BACKEND`).
 
 **One configuration for every component.** These values live in `.env`, with `.env.example` committed. Switching backends changes **no** application configuration.
 
-| Variable | Value (both backends) | Notes |
+| Variable | Value (backend-independent) | Notes |
 |---|---|---|
-| `STORAGE_BACKEND` | `minio` or `seaweedfs` | Chooses which compose file the `lake` profile includes |
-| `S3_ENDPOINT` | `http://object-store:9000` | Both backends get the network alias `object-store` and listen on 9000 (SeaweedFS is started with `-s3.port=9000`) |
+| `STORAGE_BACKEND` | `seaweedfs` | Chooses which compose file the `lake` profile includes |
+| `S3_ENDPOINT` | `http://object-store:9000` | The container gets the network alias `object-store` and listens on 9000 (SeaweedFS is started with `-s3.port=9000`) |
 | `S3_REGION` | `us-east-1` | Placeholder; the SDKs require one |
 | `S3_PATH_STYLE_ACCESS` | `true` | No virtual-host DNS locally |
 | `BUCKET_LANDING`, `BUCKET_BRONZE`, `BUCKET_SILVER`, `BUCKET_GOLD`, `BUCKET_PLATFORM` | `landing`, `bronze`, `silver`, `gold`, `platform` | One bucket per layer (ADR-024, §6.1). Code reads the names from these variables. |
 | `S3_ACCESS_KEY_<COMPONENT>` / `S3_SECRET_KEY_<COMPONENT>` | One key pair per component (§13) | Never committed |
 
-**Compose files:**
-- `infrastructure/compose/storage-minio.yml`: MinIO pinned by **tag and image digest**.
-- `infrastructure/compose/storage-seaweedfs.yml`: `weed server -s3`, a single node.
+**Compose file:**
+- `infrastructure/compose/storage-seaweedfs.yml`: `weed server -s3`, a single node, pinned by **tag and image digest**.
 
 **Bootstrap:**
-- `scripts/init_object_store.py` creates the five buckets **through the S3 API (boto3)**, so it is portable across both backends. Running it again is harmless.
-- Users, keys and access policies are backend-specific. They live only in `infrastructure/storage/<backend>/`: MinIO `mc admin` scripts with bucket-scoped policies, or the SeaweedFS `s3.json` identities file with bucket-scoped actions. **Both are generated from one source of truth**, `infrastructure/storage/access-matrix.yaml`, which is the §6.1 matrix. The two backends therefore cannot drift apart.
+- `scripts/init_object_store.py` creates the five buckets **through the S3 API (boto3)**, so it stays portable across backends. Running it again is harmless.
+- Users, keys and access policies are backend-specific. They live only in `infrastructure/storage/<backend>/`: the SeaweedFS `s3.json` identities file with bucket-scoped actions. **It is generated from one source of truth**, `infrastructure/storage/access-matrix.yaml`, which is the §6.1 matrix.
 
 **The "S3 API only" rule:**
 
@@ -1243,9 +1245,9 @@ These are the plans that Milestone 1 (storage, Maven) and Milestones 2 to 4 (Spa
 |---|---|
 | Spark, Hadoop, Iceberg, Hive Metastore, Trino | `s3a://` URIs (table locations, checkpoints, Bronze paths) |
 | Python (pyarrow, boto3) and any Java S3 access | An S3 SDK configured from the same variables. Python libraries address objects as bucket and key (pyarrow uses `s3://bucket/key`), because `s3a://` is a Hadoop-only scheme. It is the same S3 API and the same objects. |
-| **Forbidden in application code** | The MinIO SDK, `mc`, the SeaweedFS filer API, and backend-only features (bucket notifications, MinIO admin API). A CI check fails if `minio` or `seaweed` is imported outside `infrastructure/` and `scripts/init_*`. |
+| **Forbidden in application code** | The MinIO SDK, `mc`, the SeaweedFS filer API, and backend-only features (bucket notifications, admin APIs). A CI check fails if `minio` or `seaweed` is imported outside `infrastructure/` and `scripts/init_*`. |
 
-**Conformance suite** (`tests/integration/object_store/`) proves that both backends behave the same for everything the platform uses:
+**Conformance suite** (`tests/integration/object_store/`) proves that the active backend does everything the platform needs:
 1. Create a bucket. Put, get and overwrite objects. Ranged `GET`.
 2. Multipart upload (≥ 2 parts × 8 MB).
 3. List with a prefix and pagination (> 1,000 keys). Copy and delete; these are used by the staging → commit step in §5.1.
@@ -1255,16 +1257,16 @@ These are the plans that Milestone 1 (storage, Maven) and Milestones 2 to 4 (Spa
 7. Trino reads an Iceberg table written by Spark (from M3).
 8. Per-component access: for every cell of the §6.1 access matrix, allowed operations succeed and denied ones fail with `403`. For example, the extractor key cannot write to `silver`, and the Trino key cannot write anywhere.
 
-It runs against **MinIO on every pull request**, and against **SeaweedFS once in M1 and then weekly** (manual or scheduled CI), so the fallback is known to work before it is needed.
+It runs against **SeaweedFS on every pull request**. If a fallback to another backend ever happens, the same suite must pass on the replacement, once, before the switch is signed off.
 
-**When to fall back to SeaweedFS.** Any one of these triggers the switch:
-1. The pinned MinIO image can no longer be pulled, or no maintained build exists for a needed fix.
-2. A high or critical CVE in the MinIO image has no patched image within 30 days.
-3. The conformance suite fails on MinIO for a capability the platform needs.
+**When to fall back again.** Any one of these triggers a move to another backend (Garage is the recorded candidate):
+1. The pinned SeaweedFS image can no longer be pulled, or no maintained build exists for a needed fix.
+2. A high or critical CVE in the SeaweedFS image has no patched image within 30 days.
+3. The conformance suite fails on SeaweedFS for a capability the platform needs.
 
 The procedure is in runbook `rb-storage-backend-switch.md`:
-1. Set `STORAGE_BACKEND=seaweedfs`.
-2. Run `init_object_store.py` and the backend's user and policy script.
+1. Set `STORAGE_BACKEND` (and the `lake` profile's compose file) to the new backend.
+2. Run `init_object_store.py` and the new backend's user and policy generator.
 3. Run the conformance suite.
 4. Restore data, either by replaying from the sources and Kafka or by an S3-to-S3 copy (e.g. `rclone sync`).
 5. Run the E2E suite.
@@ -1351,7 +1353,7 @@ spark.sql.defaultCatalog                        lake
   - Runtime stage: `eclipse-temurin:21-jre` with Spring Boot layered-JAR extraction (better Docker layer caching), running as a non-root user.
 - **Memory:** container `mem_limit: 384m` with `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=65 -XX:+UseSerialGC"`. This targets ≤ 350 MB RSS, matching the `apps` budget in §15.2. SerialGC is the lowest-overhead collector for small heaps.
 - **Health:** compose `healthcheck` on `/actuator/health/readiness`.
-- **`VERSIONS.md` records** Temurin 21 (exact update), the Maven Wrapper's Maven version, Spring Boot, springdoc, Testcontainers, and the storage images (MinIO tag and digest, SeaweedFS tag).
+- **`VERSIONS.md` records** Temurin 21 (exact update), the Maven Wrapper's Maven version, Spring Boot, springdoc, Testcontainers, and the object-storage image (SeaweedFS tag and digest).
 
 ---
 
@@ -1362,7 +1364,7 @@ Each record becomes its own file under `docs/decisions/` once accepted. Index: [
 | ADR | Decision | Status | Alternatives considered |
 |---|---|---|---|
 | 001 | Monorepo for all components | Proposed | Polyrepo (unnecessary overhead for one engineer) |
-| [002](../decisions/ADR-002-object-storage.md) | **MinIO** as the default S3-compatible object storage; **SeaweedFS** as the fallback if a reliable MinIO community image is unavailable or causes maintenance issues. All application code uses the S3 API only (`s3a://` in Spark, Hadoop and Iceberg; the S3 SDK in Python). HDFS remains a separate M7 milestone. Configuration plan: §15.4.1. | **Accepted** (2026-12-11) | Garage, Ceph RGW; HDFS from day one (heavy); local filesystem (not representative) |
+| [002](../decisions/ADR-002-object-storage.md) | **SeaweedFS** as the active S3-compatible object storage (amended 2026-12-11: MinIO's community image became unavailable, which met the recorded fallback trigger). All application code uses the S3 API only (`s3a://` in Spark, Hadoop and Iceberg; the S3 SDK in Python). No standby backend while SeaweedFS works; Garage is the recorded candidate if it ever fails. HDFS remains a separate M7 milestone. Configuration plan: §15.4.1. | **Accepted** (2026-12-11; amended 2026-12-11) | MinIO (image unavailable), Garage, Ceph RGW; HDFS from day one (heavy); local filesystem (not representative) |
 | [003](../decisions/ADR-003-table-formats.md) | Batch Bronze: plain Parquet partitioned by `ingest_date` + `batch_id`. **CDC Bronze: Apache Iceberg, append-only**, written by Spark Structured Streaming, which also upserts into Silver. Silver and Gold: Apache Iceberg. | **Accepted** (2026-12-11; amended in v0.4 for CDC Bronze) | Plain Parquet for CDC Bronze (small files, manual exactly-once bookkeeping); Iceberg for all Bronze (more complex M1); Delta Lake (weaker Trino/Hive story for this stack) |
 | 004 | Medallion architecture (Bronze, Silver, Gold) | Proposed | — |
 | 005 | One ingestion path per source table at a time; payments move from batch to CDC at M4 | Proposed | Dual-path writes with conflict resolution (complex, error-prone) |
@@ -1394,7 +1396,7 @@ Each record becomes its own file under `docs/decisions/` once accepted. Index: [
 
 | # | Question | Recommendation |
 |---|---|---|
-| Q1 | ~~Object storage?~~ **Decided (v0.4):** MinIO by default, SeaweedFS as fallback, S3 API only (ADR-002, §15.4.1). | — |
+| Q1 | ~~Object storage?~~ **Decided (v0.4):** S3 API only (ADR-002, §15.4.1). **Amended (v0.6):** SeaweedFS is the active backend, because MinIO's community image became unavailable. | — |
 | Q2 | ~~Claims access path?~~ **Decided (v0.3):** a Claims API in `claims-service` (Spring Boot) with keyset paging and rate limits, used from M2 (§4.5, ADR-021). Direct MongoDB access only in M1 and the NiFi POC. | — |
 | Q3 | ~~Bronze CDC format?~~ **Decided (v0.4):** append-only Apache Iceberg tables, written by Spark Structured Streaming, which also upserts into Silver (ADR-003, §5.2). | — |
 | Q4 | ~~External data source: include one?~~ **Decided (v0.2):** yes. Public reference files through a landing zone, starting in M2 with `external.country_region` and an optional `external.market_benchmark` (§5.5). Public datasets also calibrate the generator (§4.6.3). | — |
@@ -1419,7 +1421,7 @@ A milestone is **done** only when its acceptance criteria are demonstrated, its 
 **Tasks**
 - Repo skeleton, `pyproject.toml`, `ruff`, `pytest`, CI workflow, `.gitattributes`, `.env.example`, `.wslconfig` guidance.
 - Compose profiles `sources`, `apps` and `lake`.
-- Object storage per §15.4.1: `storage-minio.yml` (pinned by digest) and `storage-seaweedfs.yml`, the portable `init_object_store.py`, per-backend user and policy config, the conformance suite (items 1–3 and 8 in M1), and runbook `rb-storage-backend-switch.md`.
+- Object storage per §15.4.1: `storage-seaweedfs.yml` (pinned by digest; SeaweedFS is the active backend per the ADR-002 amendment), the portable `init_object_store.py`, per-backend user and policy config, the conformance suite (items 1–3 and 8 in M1), and runbook `rb-storage-backend-switch.md`.
 - Maven build per §15.4.3: parent `pom.xml`, Maven Wrapper, enforcer, surefire/failsafe, JaCoCo; the Dockerfile template per §15.4.4.
 - `services/` multi-module build with `common`, and the four business services: thin REST APIs, business rules and state machines, Flyway migrations (which define the schemas in §4.2–4.4), Actuator and Prometheus endpoint, OpenAPI export, Testcontainers tests.
 - Source schemas and migrations for the three Postgres DBs; MongoDB collection and indexes.
@@ -1432,8 +1434,8 @@ A milestone is **done** only when its acceptance criteria are demonstrated, its 
 **Acceptance criteria**
 - [ ] `docker compose --profile sources --profile lake up` starts cleanly on the laptop; measured RAM is recorded.
 - [ ] `./mvnw -B -ntp verify` passes from a clean clone, both on Windows (`mvnw.cmd`) and in CI, with Java 21; the enforcer rejects other Java versions.
-- [ ] The object-store conformance suite passes on **MinIO** (CI) and **SeaweedFS** (once, result documented). Switching `STORAGE_BACKEND` requires no change to application configuration.
-- [ ] All five buckets are created by `init_object_store.py`. Every cell of the §6.1 access matrix is enforced on both backends (conformance item 8), and both backends' policies are generated from `access-matrix.yaml`.
+- [ ] The object-store conformance suite passes on **SeaweedFS** (the active backend, in CI), including per-component `403` checks. Switching `STORAGE_BACKEND` requires no change to application configuration.
+- [ ] All five buckets are created by `init_object_store.py`. Every cell of the §6.1 access matrix is enforced (conformance item 8), and the active backend's users and policies are generated from `access-matrix.yaml`.
 - [ ] The CI check confirms that no backend-specific SDK is used outside `infrastructure/` and `scripts/init_*`.
 - [ ] All four services start and report healthy; each owns its own database and runs within its memory cap (measured).
 - [ ] `simulate` drives realistic traffic **through the APIs**; invalid operations (e.g. completing a payment twice) are rejected with `4xx`.
@@ -1484,7 +1486,7 @@ A milestone is **done** only when its acceptance criteria are demonstrated, its 
 - [ ] Bronze CDC tables are provably **append-only**: a test inspects the Iceberg snapshot history and finds only `append` (streaming), `replace` (compaction) and `delete` (whole-partition retention) operations, with no `overwrite`.
 - [ ] Re-running a micro-batch epoch (forced replay) adds no rows to Bronze, thanks to the `edl.stream-epoch` check.
 - [ ] After nightly compaction, the previous day's CDC Bronze partition has ≤ 10 data files per stream.
-- [ ] Conformance items 5–7 (Iceberg, streaming checkpoints, Trino) pass on MinIO.
+- [ ] Conformance items 5–7 (Iceberg, streaming checkpoints, Trino) pass on the active backend (SeaweedFS).
 - [ ] Injected duplicates and out-of-order replays do not change the final Silver state (test).
 - [ ] Malformed events land in the DLQ; the stream keeps running.
 - [ ] Killing and restarting the streaming job loses no events and creates no duplicates.
