@@ -1,0 +1,37 @@
+# Architecture decision records
+
+Each accepted decision gets its own file in this folder. Proposed decisions are listed in §16 of the [technical specification](../architecture/technical-specification.md) until they are accepted.
+
+**Format:** Context → Decision → Consequences → Verification → Alternatives.
+
+**Statuses:**
+- **Proposed:** in the spec, awaiting review.
+- **Accepted:** approved; has its own file here.
+- **Superseded by ADR-NNN:** replaced by a later decision. The file is kept for history.
+
+| ADR | Title | Status |
+|---|---|---|
+| 001 | Monorepo for all components | Proposed |
+| [002](ADR-002-object-storage.md) | Object storage: MinIO by default, SeaweedFS as fallback, S3 API only | **Accepted** (2026-12-11) |
+| [003](ADR-003-table-formats.md) | Table formats per layer, with append-only Iceberg for CDC Bronze | **Accepted** (2026-12-11) |
+| 004 | Medallion architecture | Proposed |
+| 005 | One ingestion path per source table at a time | Proposed |
+| 006 | Deterministic `batch_id` and `_record_id` | Proposed |
+| 007 | Order by source version, never arrival time | Proposed |
+| 008 | Debezium JSON converter without Schema Registry in M4 | Proposed |
+| 009 | Custom YAML-driven DQ rules in PySpark | Proposed |
+| 010 | Trino first, HiveServer2 in M7; Hive Metastore as the Iceberg catalog | Proposed |
+| 011 | Soft deletes in batch-ingested sources | Proposed |
+| 012 | Streaming job as a long-lived service, not an Airflow task | Proposed |
+| 013 | UTC, `DECIMAL(12,2)`, single currency | Proposed |
+| 014 | Airflow LocalExecutor in dev | Proposed |
+| 015 | Python extractors land Bronze with pyarrow | Proposed |
+| 016 | Hybrid data strategy (synthetic generator + public-data calibration) | Proposed |
+| 017 | External file ingestion through a landing zone | Proposed |
+| 018 | Spring Boot application layer (required); pipelines stay Python and SQL | Proposed |
+| 019 | Two write paths into sources (API and legacy import) | Proposed |
+| 020 | Transactional outbox for policy events; table CDC for payments | Proposed |
+| 021 | Claims ingested through a paginated, rate-limited API | Proposed |
+| 022 | `data-api-service` serves Gold and backs the dashboard | Proposed |
+| [023](ADR-023-java-21-maven.md) | Java 21 LTS and Maven | **Accepted** (2026-12-11) |
+| [024](ADR-024-bucket-per-layer.md) | One bucket per layer, with bucket-scoped permissions | **Accepted** (2026-12-11) |
