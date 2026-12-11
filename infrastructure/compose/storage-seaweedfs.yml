@@ -5,15 +5,31 @@
 # master/volume/filer ports (incl. the filer IAM gRPC port, which is unauthenticated)
 # stay inside the Docker network.
 #
-# Auth: anonymous requests are rejected (403). The admin identity comes from
-# S3_ADMIN_ACCESS_KEY / S3_ADMIN_SECRET_KEY and is used only by bootstrap scripts.
-# Per-component identities (access matrix, ADR-024) are added in step 2b.
+# Auth: anonymous requests are rejected (403). All identities (the bootstrap admin
+# plus one per component, with bucket-scoped permissions) come from s3.json, which
+# is GENERATED from infrastructure/storage/access-matrix.yaml and .env:
+#     uv run scripts/init_storage_identities.py
+# Run it before the first `up`. After changing keys or the matrix, re-run it and
+# recreate the container: docker compose --profile lake up -d --force-recreate seaweedfs
 
 services:
   seaweedfs:
     # Pinned by tag AND digest (ADR-002). Record changes in infrastructure/VERSIONS.md.
     image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
     profiles: ["lake"]
+    # Guard: refuse to start without a generated identity file, with a clear message.
+    # (If the file is missing, Docker mounts an empty directory instead; SeaweedFS would
+    # then fail closed, but with an obscure error.) Then hand over to the image's entrypoint.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        if [ ! -f /etc/seaweedfs/s3.json ] || [ ! -s /etc/seaweedfs/s3.json ]; then
+          echo "FATAL: storage identities missing. On the host run: uv run scripts/init_storage_identities.py" >&2
+          exit 1
+        fi
+        exec /entrypoint.sh "$$@"
+      - seaweedfs-guard
     command:
       - server
       - -dir=/data
@@ -26,9 +42,10 @@ services:
       - -volume.max=0                    # volume count = free disk / volume size (default 10 would cap at ~10 GiB)
       - -volume.minFreeSpace=5           # go read-only before the Docker disk is completely full (percent)
       - -master.telemetry=false          # no usage statistics sent to telemetry.seaweedfs.com
-    environment:
-      AWS_ACCESS_KEY_ID: ${S3_ADMIN_ACCESS_KEY:?set S3_ADMIN_ACCESS_KEY in .env}
-      AWS_SECRET_ACCESS_KEY: ${S3_ADMIN_SECRET_KEY:?set S3_ADMIN_SECRET_KEY in .env}
+      - -s3.config=/etc/seaweedfs/s3.json  # identities generated from the access matrix (ADR-024)
+    configs:
+      - source: seaweedfs_identities
+        target: /etc/seaweedfs/s3.json
     ports:
       - "127.0.0.1:${S3_HOST_PORT:-9000}:9000"
     volumes:
@@ -48,3 +65,9 @@ services:
 
 volumes:
   seaweedfs-data:
+
+configs:
+  seaweedfs_identities:
+    # Git-ignored, contains secrets. If missing, the entrypoint guard above stops the container
+    # with a message naming the generator command.
+    file: ../storage/seaweedfs/generated/s3.json
