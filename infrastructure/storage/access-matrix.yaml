@@ -1,0 +1,73 @@
+# Single source of truth for object-storage permissions (spec §6.1, §13; ADR-024).
+#
+# The active backend's users and policies are GENERATED from this file (step 2b).
+# Never hand-edit generated backend config; change this file instead.
+#
+# Permissions are bucket-scoped only (no prefix rules), so every S3-compatible
+# backend enforces them the same way.
+#   read  = get objects and list the bucket
+#   write = put and delete objects
+#
+# Buckets are referenced by their env-var name, never by literal name, so the
+# actual bucket names stay configurable (BUCKET_* in .env).
+#
+# Each component's key pair comes from S3_ACCESS_KEY_<env_id> / S3_SECRET_KEY_<env_id>.
+
+version: 1
+
+buckets: [BUCKET_LANDING, BUCKET_BRONZE, BUCKET_SILVER, BUCKET_GOLD, BUCKET_PLATFORM]
+
+components:
+  - id: file_drop
+    env_id: FILE_DROP
+    description: External file drop (drop_external_file.py, a simulated vendor)
+    access:
+      BUCKET_LANDING: [write]
+
+  - id: ingestion
+    env_id: INGESTION
+    description: Batch extractors and the external file ingestion job
+    access:
+      BUCKET_LANDING: [read, write]   # move processed files to _archive/ and _rejected/
+      BUCKET_BRONZE: [read, write]    # staging, commit, idempotent re-run
+
+  - id: spark_batch
+    env_id: SPARK_BATCH
+    description: Spark batch transforms (Silver and Gold builds)
+    access:
+      BUCKET_BRONZE: [read]
+      BUCKET_SILVER: [read, write]
+      BUCKET_GOLD: [read, write]
+      BUCKET_PLATFORM: [read, write]  # spark-events/
+
+  - id: spark_streaming
+    env_id: SPARK_STREAMING
+    description: Spark Structured Streaming jobs (CDC and outbox events)
+    access:
+      BUCKET_BRONZE: [read, write]    # Iceberg CDC tables, DLQ
+      BUCKET_SILVER: [read, write]    # Silver upserts
+      BUCKET_PLATFORM: [read, write]  # checkpoints/, spark-events/
+
+  - id: maintenance
+    env_id: MAINTENANCE
+    description: Lake maintenance (compaction, snapshot expiry, retention, staging clean-up)
+    access:
+      BUCKET_LANDING: [read, write]
+      BUCKET_BRONZE: [read, write]
+      BUCKET_SILVER: [read, write]
+      BUCKET_GOLD: [read, write]
+      BUCKET_PLATFORM: [read, write]
+
+  - id: trino
+    env_id: TRINO
+    description: Trino query engine (read-only)
+    access:
+      BUCKET_BRONZE: [read]           # debugging CDC Bronze
+      BUCKET_SILVER: [read]
+      BUCKET_GOLD: [read]
+
+# Listed for completeness: it has NO storage identity and must never get one.
+# It reads Gold only through Trino (spec §6.1, §7.6).
+no_storage_access:
+  - id: data_api_service
+    reason: Reads only through Trino
