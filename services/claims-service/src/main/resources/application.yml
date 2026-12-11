@@ -1,0 +1,43 @@
+# claims-service (spec §4.5, §4.7). Secrets come from the environment only (§13).
+# In Docker, compose passes them from .env; on the host, use the `local` profile.
+
+spring:
+  application:
+    name: claims-service
+  threads:
+    virtual:
+      enabled: true                       # I/O-bound service; keeps thread memory low (§4.7)
+  mongodb:
+    # The service runs as claims_app: readWrite on claims_db only (§13, §15.4.5).
+    host: ${CLAIMS_DB_HOST:127.0.0.1}
+    port: ${CLAIMS_DB_PORT:27017}
+    database: claims_db
+    username: claims_app
+    password: ${CLAIMS_DB_APP_PASSWORD}
+    authentication-database: claims_db
+
+server:
+  port: ${SERVER_PORT:8084}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true                     # /actuator/health/readiness for the compose healthcheck (§15.4.4)
+
+springdoc:
+  api-docs:
+    version: openapi_3_1
+
+nexus:
+  security:
+    api-keys:
+      # A blank key disables that role: every request presenting a key for it gets 401.
+      simulator: ${SIMULATOR_API_KEY:}
+      extractor: ${EXTRACTOR_API_KEY:}
+      admin: ${ADMIN_API_KEY:}

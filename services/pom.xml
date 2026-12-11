@@ -25,6 +25,7 @@
         <module>customer-service</module>
         <module>policy-service</module>
         <module>payment-service</module>
+        <module>claims-service</module>
     </modules>
 
     <properties>
