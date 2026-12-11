@@ -3,16 +3,19 @@ name = "enterprise-data-lake"
 version = "0.1.0"
 description = "Nexus Insurance Enterprise Data Lake: Python and SQL data platform (see docs/architecture/technical-specification.md)"
 requires-python = ">=3.12,<3.13"
-dependencies = []
+dependencies = [
+    "faker>=40.69.0",
+    "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.10",
+    "pymongo>=4.20.3",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+]
 
 [dependency-groups]
 dev = [
     "pytest>=8",
     "boto3>=1.35",
-    "python-dotenv>=1.0",
-    "pyyaml>=6",
-    "psycopg[binary]>=3.3.10",
-    "pymongo>=4.20.3",
 ]
 
 [tool.uv]
@@ -21,6 +24,8 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The repository root is importable, so tests can `import generator` (and later `ingestion`).
+pythonpath = ["."]
 markers = [
     "integration: needs running services (e.g. `docker compose --profile lake up -d`); run with `-m integration`",
 ]
