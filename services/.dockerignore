@@ -1,0 +1,7 @@
+# Build context of infrastructure/docker/java-service/Dockerfile. Keep it small and free
+# of local build output; the image compiles from source.
+**/target/
+**/.idea/
+**/*.iml
+**/.vscode/
+**/*.log
