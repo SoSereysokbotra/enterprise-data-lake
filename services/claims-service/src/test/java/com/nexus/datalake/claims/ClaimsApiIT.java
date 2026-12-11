@@ -108,6 +108,9 @@ class ClaimsApiIT {
         String claimId = filed.get("claimId").asString();
         assertThat(claimId).matches("CLM-" + Year.now(ZoneOffset.UTC).getValue() + "-\\d{6}");
         assertThat(filed.get("status").asString()).isEqualTo("SUBMITTED");
+        JsonNode stored = json(this.client.get().uri("/v1/claims/{id}", claimId).retrieve().toEntity(String.class));
+        assertThat(stored.get("filedAt").asString()).as("the returned time is the stored time")
+                .isEqualTo(filed.get("filedAt").asString());
 
         assertThat(action(claimId, "approve", "{\"approvedAmount\": 100}").getStatusCode())
                 .as("cannot approve before review").isEqualTo(HttpStatus.CONFLICT);

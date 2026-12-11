@@ -1,5 +1,8 @@
 package com.nexus.datalake.claims.config;
 
+import java.time.Clock;
+import java.time.Duration;
+
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -8,6 +11,16 @@ import org.springframework.data.mongodb.core.convert.MappingMongoConverter;
 
 @Configuration(proxyBeanMethods = false)
 public class MongoConfig {
+
+    /**
+     * Millisecond precision, the precision of a BSON date. Replaces the microsecond clock
+     * from {@code common}, which would make a filed claim's {@code filed_at} differ between
+     * the POST response and every later read.
+     */
+    @Bean
+    Clock clock() {
+        return Clock.tick(Clock.systemUTC(), Duration.ofMillis(1));
+    }
 
     /**
      * Stops Spring Data writing a {@code _class} field into every document. The stored
