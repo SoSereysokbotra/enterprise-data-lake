@@ -1,6 +1,8 @@
 package com.nexus.datalake.common.autoconfigure;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import com.nexus.datalake.common.error.ApiExceptionHandler;
@@ -37,6 +39,7 @@ class NexusCommonAutoConfigurationTest {
         this.webRunner.run(context -> {
             assertThat(context).hasSingleBean(ApiExceptionHandler.class);
             assertThat(context).hasSingleBean(ApiKeyProperties.class);
+            assertThat(context.getBean(Clock.class).getZone()).isEqualTo(ZoneOffset.UTC);
             @SuppressWarnings("unchecked")
             FilterRegistrationBean<CorrelationIdFilter> registration = context.getBean(FilterRegistrationBean.class);
             assertThat(registration.getFilter()).isInstanceOf(CorrelationIdFilter.class);
