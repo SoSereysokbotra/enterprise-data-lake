@@ -2,8 +2,8 @@ package com.nexus.datalake.common.security;
 
 import java.nio.charset.StandardCharsets;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import org.springframework.http.HttpHeaders;
@@ -32,7 +32,8 @@ class ApiKeyAuthenticationEntryPointTest {
         assertThat(response.getHeader(HttpHeaders.WWW_AUTHENTICATE)).isEqualTo("ApiKey");
 
         JsonNode problem = this.objectMapper.readTree(response.getContentAsByteArray());
-        assertThat(problem.get("type").asText()).isEqualTo("about:blank");
+        // Spring Framework 7 omits type when it is about:blank (RFC 9457 §3.1.1: absent means about:blank).
+        assertThat(problem.has("type")).isFalse();
         assertThat(problem.get("title").asText()).isEqualTo("Unauthorized");
         assertThat(problem.get("status").asInt()).isEqualTo(401);
         assertThat(problem.get("detail").asText()).isEqualTo("A valid API key is required.");

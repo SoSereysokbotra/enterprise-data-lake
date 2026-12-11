@@ -38,7 +38,7 @@ class NexusLoggingEnvironmentPostProcessorTest {
         String factories = new ClassPathResource("META-INF/spring.factories")
                 .getContentAsString(StandardCharsets.UTF_8);
 
-        assertThat(factories).contains("org.springframework.boot.env.EnvironmentPostProcessor");
+        assertThat(factories).contains("org.springframework.boot.EnvironmentPostProcessor");
         assertThat(factories).contains(NexusLoggingEnvironmentPostProcessor.class.getName());
     }
 }

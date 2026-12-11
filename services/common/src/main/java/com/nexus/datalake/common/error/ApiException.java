@@ -1,7 +1,7 @@
 package com.nexus.datalake.common.error;
 
 import org.springframework.http.HttpStatus;
-import org.springframework.lang.Nullable;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Exception that carries the HTTP status and the RFC 7807 (problem+json) title that

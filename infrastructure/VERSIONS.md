@@ -24,7 +24,7 @@ Update this file **in the same commit** as any version change, and record why.
 | Component | Version | Pinned in | Notes |
 |---|---|---|---|
 | Maven (Maven Wrapper) | 3.9.16 | `services/.mvn/wrapper/maven-wrapper.properties` | `only-script` wrapper, distribution SHA-256 pinned; no global Maven install needed. |
-| Spring Boot | 3.5.16 | `services/pom.xml` | Latest stable 3.x. Spring Boot 4.x exists but ADR-023 and §15.4.3 call for the 3.x parent. |
-| springdoc-openapi | 2.10.1 | `services/pom.xml` | 2.x line, built against Spring Boot 3.5.16. |
-| Testcontainers | 1.21.4 | `services/pom.xml` | BOM imported into `dependencyManagement`; same version Spring Boot 3.5.16 manages. |
+| Spring Boot | 4.1.3 | `services/pom.xml` | Moved from 3.5.16 on 2026-12-11: open-source support for 3.5 ended 2026-06-30. 4.1 is supported until 2027-07-31. Chose 4.1 over 4.2.0, released 2026-11-30, for maturity. Brings Spring Framework 7, Spring Security 7, Jackson 3 and JUnit 6. ADR-023 and §15.4.3 do not pin a Boot line. |
+| springdoc-openapi | 3.1.1 | `services/pom.xml` | 3.x line for Spring Boot 4; 3.1.1 is built against Spring Boot 4.1.0. (3.2.x targets Boot 4.2.) |
+| Testcontainers | 2.0.5 | `services/pom.xml` | BOM imported into `dependencyManagement` at the version Spring Boot 4.1.3 manages (`testcontainers.version` is inherited, not overridden). 2.x renamed the modules, e.g. `testcontainers-postgresql`. |
 | JaCoCo | 0.8.16 | `services/pom.xml` | Coverage report plus the ≥ 70% line check on domain/service packages (§14). |

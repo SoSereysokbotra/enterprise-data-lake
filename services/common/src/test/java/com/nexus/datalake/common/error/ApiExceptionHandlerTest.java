@@ -40,7 +40,8 @@ class ApiExceptionHandlerTest {
         this.mockMvc.perform(get("/customers/42"))
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.type").value("about:blank"))
+                // Spring Framework 7 omits type when it is about:blank (RFC 9457 §3.1.1: absent means about:blank).
+                .andExpect(jsonPath("$.type").doesNotExist())
                 .andExpect(jsonPath("$.title").value("Customer not found"))
                 .andExpect(jsonPath("$.status").value(404))
                 .andExpect(jsonPath("$.detail").value("Customer 42 does not exist"))
