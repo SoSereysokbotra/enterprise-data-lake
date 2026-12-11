@@ -1,0 +1,152 @@
+# Default generator profile (spec §4.6.3). Every value is a hand-written, documented
+# ASSUMPTION; no public dataset was used. A fresh clone seeds and simulates with this
+# profile alone, without a Kaggle account.
+#
+# Distributions are given as quantiles: {p0: min, ..., p100: max}. The generator samples
+# by linear interpolation between them, so the generated quantiles match these values;
+# `generator report` checks the interior ones (§4.6.7). Mixes are shares summing to 1.
+
+profile: default
+version: 1
+provenance:
+  dataset: null
+  calibrated: []
+  assumed: [all]
+  notes: >-
+    Plausible values for a mid-size multi-line insurer, chosen for demo realism and to
+    exercise the Gold questions (§3). Not fitted to any real portfolio.
+
+history:
+  # Customers register uniformly over this many years before the as-of date.
+  years: 3
+
+customers:
+  age_at_as_of: {p0: 18, p10: 24, p25: 31, p50: 42, p75: 55, p90: 66, p100: 90}
+  country_mix: {US: 0.40, CA: 0.15, GB: 0.15, AU: 0.10, DE: 0.10, FR: 0.10}
+  # Share of customers that have the optional field at all.
+  has_phone: 0.85
+  has_address: 0.95
+  # Address or email changes; drives updated_at > created_at.
+  update_rate_per_year: 0.15
+
+policies:
+  # Product lines held per customer. Each line renews yearly, so a line is a chain of
+  # 12-month policies; renewals are separate rows with their own policy_number.
+  lines_per_customer: {1: 0.60, 2: 0.28, 3: 0.12}
+  type_mix: {AUTO: 0.35, HOME: 0.25, HEALTH: 0.20, LIFE: 0.10, TRAVEL: 0.10}
+  billing_frequency_mix: {MONTHLY: 0.70, QUARTERLY: 0.20, ANNUAL: 0.10}
+  term_months: 12
+  # Days between selling a policy (created, PENDING) and its start date (activated).
+  lead_days: {p0: 0, p50: 3, p100: 14}
+  renewal_rate: 0.80
+  cancellation_rate_per_year: 0.04
+  # Annual premium (USD) for the reference age band 35-49. premium_amount per billing
+  # period = annual premium x age multiplier / periods per year.
+  annual_premium:
+    AUTO:   {p0: 300, p10: 520,  p50: 950,  p90: 1900, p100: 4500}
+    HOME:   {p0: 250, p10: 600,  p50: 1300, p90: 2600, p100: 6000}
+    HEALTH: {p0: 900, p10: 2400, p50: 5200, p90: 9800, p100: 20000}
+    LIFE:   {p0: 120, p10: 220,  p50: 480,  p90: 1300, p100: 4000}
+    TRAVEL: {p0: 40,  p10: 70,   p50: 150,  p90: 320,  p100: 800}
+  # Age at policy start -> premium multiplier, per policy type.
+  age_bands: [18, 25, 35, 50, 65]          # lower bounds: 18-24, 25-34, 35-49, 50-64, 65+
+  age_multiplier:
+    AUTO:   [1.60, 1.15, 1.00, 0.95, 1.10]
+    HOME:   [1.00, 1.00, 1.00, 1.00, 1.00]
+    HEALTH: [0.55, 0.75, 1.00, 1.45, 2.10]
+    LIFE:   [0.50, 0.70, 1.00, 1.90, 3.50]
+    TRAVEL: [0.90, 1.00, 1.00, 1.10, 1.50]
+
+payments:
+  # An instalment is billed (created, PENDING) this many days before its due date.
+  billing_lead_days: 14
+  # Customer-level payment behaviour. late_prob: an instalment is paid after its due date;
+  # default_prob: it is never paid, and the policy lapses after lapse_after_days.
+  behaviour_segments:
+    on_time:          {share: 0.85, late_prob: 0.03, default_prob: 0.000}
+    sometimes_late:   {share: 0.12, late_prob: 0.35, default_prob: 0.003}
+    chronically_late: {share: 0.03, late_prob: 0.80, default_prob: 0.030}
+  paid_days_before_due: {p0: 0, p50: 2, p100: 10}
+  days_late: {p0: 1, p50: 8, p90: 30, p100: 75}
+  # A late instalment first fails at its due date (FAILED), then is collected (COMPLETED).
+  failed_attempt_given_late: 0.50
+  lapse_after_days: 60
+  method_mix: {CARD: 0.55, DIRECT_DEBIT: 0.30, BANK_TRANSFER: 0.15}
+  refund_rate: 0.005
+  refund_after_days: {p0: 1, p50: 10, p100: 45}
+
+claims:
+  frequency_per_policy_year: {AUTO: 0.12, HOME: 0.05, HEALTH: 0.30, LIFE: 0.004, TRAVEL: 0.06}
+  type_mix:
+    AUTO:   {COLLISION: 0.60, THEFT: 0.15, GLASS: 0.25}
+    HOME:   {FIRE: 0.15, WATER_DAMAGE: 0.55, THEFT: 0.30}
+    HEALTH: {HOSPITALIZATION: 0.25, OUTPATIENT: 0.75}
+    LIFE:   {DEATH: 0.80, CRITICAL_ILLNESS: 0.20}
+    TRAVEL: {TRIP_CANCELLATION: 0.45, MEDICAL_ABROAD: 0.30, LOST_BAGGAGE: 0.25}
+  amount_by_type:
+    COLLISION:         {p0: 200,   p10: 450,   p50: 2100,   p90: 9800,   p100: 40000}
+    THEFT:             {p0: 100,   p10: 300,   p50: 1500,   p90: 7000,   p100: 30000}
+    GLASS:             {p0: 80,    p10: 150,   p50: 400,    p90: 900,    p100: 2500}
+    FIRE:              {p0: 500,   p10: 2000,  p50: 12000,  p90: 60000,  p100: 250000}
+    WATER_DAMAGE:      {p0: 200,   p10: 800,   p50: 3500,   p90: 15000,  p100: 60000}
+    HOSPITALIZATION:   {p0: 500,   p10: 1500,  p50: 6000,   p90: 25000,  p100: 120000}
+    OUTPATIENT:        {p0: 30,    p10: 60,    p50: 250,    p90: 900,    p100: 4000}
+    DEATH:             {p0: 10000, p10: 25000, p50: 100000, p90: 400000, p100: 1000000}
+    CRITICAL_ILLNESS:  {p0: 5000,  p10: 10000, p50: 40000,  p90: 150000, p100: 500000}
+    TRIP_CANCELLATION: {p0: 50,    p10: 150,   p50: 700,    p90: 2500,   p100: 8000}
+    MEDICAL_ABROAD:    {p0: 100,   p10: 300,   p50: 1800,   p90: 12000,  p100: 60000}
+    LOST_BAGGAGE:      {p0: 50,    p10: 100,   p50: 450,    p90: 1500,   p100: 3000}
+  approval_rate:
+    COLLISION: 0.85
+    THEFT: 0.70
+    GLASS: 0.95
+    FIRE: 0.80
+    WATER_DAMAGE: 0.75
+    HOSPITALIZATION: 0.90
+    OUTPATIENT: 0.92
+    DEATH: 0.97
+    CRITICAL_ILLNESS: 0.85
+    TRIP_CANCELLATION: 0.65
+    MEDICAL_ABROAD: 0.88
+    LOST_BAGGAGE: 0.80
+  filing_delay_days: {p0: 0, p50: 2, p90: 10, p100: 30}
+  review_after_days: {p0: 0, p50: 1, p100: 5}
+  # closed_at - filed_at, where closed_at is the decision (APPROVED or REJECTED); §3 Q4.
+  processing_days: {p0: 1, p50: 6, p90: 21, p100: 60}
+  approved_ratio: {p0: 0.40, p50: 0.92, p100: 1.00}
+  payout_after_days: {p0: 1, p50: 4, p100: 14}
+  documents_per_claim: {0: 0.30, 1: 0.40, 2: 0.20, 3: 0.10}
+  document_types: [PHOTO, INVOICE, POLICE_REPORT, MEDICAL_REPORT]
+  adjusters: 25
+
+# Legacy-path defect rates (§4.6.6). Shares of the records each applies to.
+defects:
+  email_case_or_whitespace: 0.10     # customers
+  email_invalid: 0.01                # customers
+  email_missing: 0.02                # customers
+  dob_implausible: 0.005             # customers
+  policy_end_before_start: 0.003     # policies
+  policy_orphan_customer: 0.005      # policies
+  claim_approved_over_amount: 0.003  # approved or paid claims
+
+# API traffic (`generator simulate`, §4.6.2): relative weights of the actions.
+simulate:
+  action_weights:
+    sign_up: 8
+    sell_policy: 7
+    activate_policy: 8
+    bill_payment: 22
+    settle_payment: 22
+    refund_payment: 0.5
+    file_claim: 5
+    advance_claim: 12
+    update_customer: 4
+    delete_customer: 0.5
+    cancel_policy: 1
+    expire_policy: 3
+    lapse_policy: 1
+    invalid_operation: 2
+  # API-path defects: only those the v1 APIs accept (§4.2 email gap).
+  defects:
+    email_case_or_whitespace: 0.10
+    email_invalid: 0.01
