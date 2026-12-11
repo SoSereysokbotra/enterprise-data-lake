@@ -1,0 +1,26 @@
+[project]
+name = "enterprise-data-lake"
+version = "0.1.0"
+description = "Nexus Insurance Enterprise Data Lake: Python and SQL data platform (see docs/architecture/technical-specification.md)"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "boto3>=1.35",
+    "python-dotenv>=1.0",
+    "pyyaml>=6",
+]
+
+[tool.uv]
+# Not an installable package (yet): uv only manages the environment and lockfile.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: needs running services (e.g. `docker compose --profile lake up -d`); run with `-m integration`",
+]
+# Unit tests by default; integration tests are opt-in so a plain `pytest` never needs Docker.
+addopts = "-m 'not integration' -ra"
