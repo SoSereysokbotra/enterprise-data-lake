@@ -1,0 +1,104 @@
+package com.nexus.datalake.common.security;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Optional;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
+import org.springframework.util.StringUtils;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+/**
+ * Authenticates requests that carry an {@code Authorization: ApiKey <key>} header and
+ * publishes the matching {@link ApiKeyRole} as a Spring Security authority.
+ *
+ * <p>The filter only authenticates. Which endpoint requires which role belongs to the
+ * service's {@code SecurityFilterChain}, so public endpoints (for example health checks)
+ * can pass through without a key. A presented but invalid key is rejected immediately
+ * with {@code 401}.
+ *
+ * <p>Register it before Spring Security's authorization filter, for example:
+ *
+ * <pre>
+ * http.addFilterBefore(new ApiKeyAuthenticationFilter(properties, objectMapper),
+ *         AuthorizationFilter.class);
+ * </pre>
+ */
+public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
+
+    public static final String SCHEME = "ApiKey";
+
+    private final ApiKeyProperties properties;
+
+    private final AuthenticationEntryPoint authenticationEntryPoint;
+
+    public ApiKeyAuthenticationFilter(ApiKeyProperties properties, ObjectMapper objectMapper) {
+        this(properties, new ApiKeyAuthenticationEntryPoint(objectMapper));
+    }
+
+    public ApiKeyAuthenticationFilter(ApiKeyProperties properties,
+            AuthenticationEntryPoint authenticationEntryPoint) {
+        this.properties = properties;
+        this.authenticationEntryPoint = authenticationEntryPoint;
+    }
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+            throws ServletException, IOException {
+        if (SecurityContextHolder.getContext().getAuthentication() != null) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        String header = request.getHeader(HttpHeaders.AUTHORIZATION);
+        if (!StringUtils.hasText(header)) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        String[] parts = header.trim().split("\\s+", 2);
+        if (parts.length != 2 || !SCHEME.equalsIgnoreCase(parts[0])) {
+            reject(request, response, "Malformed API key");
+            return;
+        }
+
+        Optional<ApiKeyRole> role = this.properties.roleFor(parts[1]);
+        if (role.isEmpty()) {
+            reject(request, response, "Unknown API key");
+            return;
+        }
+
+        UsernamePasswordAuthenticationToken authentication = UsernamePasswordAuthenticationToken.authenticated(
+                role.get(), null, List.of(new SimpleGrantedAuthority(role.get().authority())));
+        authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(authentication);
+        SecurityContextHolder.setContext(context);
+        try {
+            filterChain.doFilter(request, response);
+        }
+        finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    private void reject(HttpServletRequest request, HttpServletResponse response, String reason)
+            throws IOException, ServletException {
+        this.authenticationEntryPoint.commence(request, response, new BadCredentialsException(reason));
+    }
+}
