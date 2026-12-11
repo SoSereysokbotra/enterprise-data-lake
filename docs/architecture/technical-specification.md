@@ -3,13 +3,14 @@
 
 | | |
 |---|---|
-| **Status** | Draft v0.6, for review |
+| **Status** | Draft v0.7, for review |
 | **Date** | 2026-12-11 |
 | **Changes in v0.2** | Hybrid data strategy: synthetic generator plus optional public datasets (Kaggle or open data) for calibration and seeding (§4.6, ADR-016). External file-based source added (§5.5, ADR-017). Q4 decided. |
 | **Changes in v0.3** | **Spring Boot application layer (required).** The four source systems become Spring Boot services that own their databases (§4.7). Claims are ingested through a paginated, rate-limited Claims API (§5.1). `policy-service` publishes domain events with the transactional outbox pattern (§5.2). A new `data-api-service` serves Gold data and backs the management dashboard (§7.6). The generator becomes a traffic simulator with a separate "legacy import" path (§4.6.8). ADR-018 to ADR-022. Q2 and Q9 decided; Q13 added. |
 | **Changes in v0.4** | **Decisions approved:** Q1: MinIO by default, SeaweedFS as fallback, S3 API only (ADR-002 **Accepted**). Q3: CDC Bronze tables are append-only Apache Iceberg (ADR-003 **Accepted**, amended). Q13: Java 21 LTS with Maven (ADR-023 **Accepted**). New §15.4 configuration plans covering storage, Spark/Iceberg and the Maven build. ADR files created in `docs/decisions/`. Q14 (bucket layout) raised by the storage decision. |
 | **Changes in v0.5** | **Q14 decided: one bucket per layer** (`landing`, `bronze`, `silver`, `gold`, `platform`) with bucket-scoped permissions generated from a single access matrix (ADR-024 **Accepted**). Updated: §6.1 layout and access matrix, all storage paths (§5.1, §5.2, §5.5, §6.5), §13, §15.4.1–15.4.2 (bucket variables, Iceberg namespace locations). No open question now blocks Milestone 1. |
 | **Changes in v0.6** | **ADR-002 fallback triggered:** the MinIO community image is no longer available, so **SeaweedFS (`chrislusf/seaweedfs:4.57`, digest-pinned) is the active backend**. MinIO is recorded as unavailable, and no standby backend is maintained (Garage is the recorded candidate if SeaweedFS ever hits a trigger). Updated: §3.2, §6.1, §13, §14 CI, §15.3, §15.4.1, §15.4.4, §16, §17 Q1, §18 M1/M4 criteria; ADR-002 amended; ADR-024 wording changed to "active backend". |
+| **Changes in v0.7** | **Recorded from the M1 service build.** Precise lifecycle rules and error codes for the four services, where §4.3–§4.5 left them open (§4.7.1); `GET` by id on every service; `POST /v1/policies/{id}/expire`. Timestamp precision of service responses (§4.1). Service ports and the `apps` profile (new §15.4.6); measured service memory (§15.2, §15.4.4). Test stack is JUnit 6 under Spring Boot 4 (§4.7). |
 | **Source** | [project.md](../../project.md) |
 | **Scope** | Requirements, components, data contracts, architecture decisions and milestone acceptance criteria. No implementation yet. |
 
@@ -233,7 +234,7 @@ Each source table has **exactly one ingestion path at a time** (ADR-005). This p
 
 ### 4.1 General conventions (all sources)
 - Each source system is a **Spring Boot service plus its own database** (§4.7). The service owns the schema through **Flyway migrations**. No other component changes the schema; the data platform only reads.
-- Every timestamp is `TIMESTAMPTZ`, stored and processed in **UTC**.
+- Every timestamp is `TIMESTAMPTZ`, stored and processed in **UTC**. Services read the time from a clock at the store's precision (microseconds for PostgreSQL, milliseconds for MongoDB), so the time an API returns is exactly the time stored.
 - Money is `NUMERIC(12,2)` / `DECIMAL(12,2)` in the single currency **USD** (ADR-013). Never use float.
 - Every mutable table has `created_at` and `updated_at`. `updated_at` is maintained by a **database trigger**, not only by JPA, so rows written by the legacy import path (§4.6.8) also get it. It is the incremental-extraction watermark.
 - Tables ingested by batch use **soft deletes** (`deleted_at`), because batch extraction cannot see hard deletes (ADR-011). The CDC-ingested Payment DB may hard-delete, because Debezium captures deletes.
@@ -522,10 +523,10 @@ The four source systems are real applications (ADR-018), so CDC and extraction w
 
 | Service | Database | Key endpoints (v1) | Business rules enforced |
 |---|---|---|---|
-| `customer-service` | `crm_db` (PostgreSQL) | `POST /v1/customers`, `PATCH /v1/customers/{id}`, `DELETE /v1/customers/{id}` (soft delete) | Required names, registration date; v1 email gap (§4.2) |
-| `policy-service` | `policy_db` (PostgreSQL) | `POST /v1/policies`, `POST /v1/policies/{id}/activate`, `/lapse`, `/cancel` | Status state machine (`PENDING → ACTIVE → LAPSED/CANCELLED/EXPIRED`); `end_date ≥ start_date`; premium > 0; **writes outbox events** (M4) |
-| `payment-service` | `payment_db` (PostgreSQL) | `POST /v1/payments` (bill an instalment), `POST /v1/payments/{id}/complete`, `/fail`, `/refund` | A payment cannot be completed twice; a refund only after completion; `payment_date` set on completion |
-| `claims-service` | `claims_db` (MongoDB) | `POST /v1/claims`, `POST /v1/claims/{id}/review`, `/approve`, `/reject`, `/pay`; **`GET /v1/claims` extraction API** (§4.5) | Claim lifecycle; `approved_amount ≤ claim_amount`; appends to `status_history` on every transition |
+| `customer-service` | `crm_db` (PostgreSQL) | `POST /v1/customers`, `GET`, `PATCH /v1/customers/{id}`, `DELETE /v1/customers/{id}` (soft delete) | Required names, registration date; v1 email gap (§4.2) |
+| `policy-service` | `policy_db` (PostgreSQL) | `POST /v1/policies`, `GET /v1/policies/{id}`, `POST /v1/policies/{id}/activate`, `/lapse`, `/cancel`, `/expire` | Status state machine (§4.7.1); `end_date ≥ start_date`; premium > 0; **writes outbox events** (M4) |
+| `payment-service` | `payment_db` (PostgreSQL) | `POST /v1/payments` (bill an instalment), `GET /v1/payments/{id}`, `POST /v1/payments/{id}/complete` (body: `method`), `/fail`, `/refund` | A payment cannot be completed twice; a refund only after completion; `payment_date` set on completion (§4.7.1) |
+| `claims-service` | `claims_db` (MongoDB) | `POST /v1/claims`, `GET /v1/claims/{claimId}`, `POST /v1/claims/{claimId}/review` (body: adjuster), `/approve` (body: `approvedAmount`), `/reject`, `/pay`; **`GET /v1/claims` extraction API** (§4.5, M2) | Claim lifecycle (§4.7.1); `approved_amount ≤ claim_amount`; appends to `status_history` on every transition |
 
 **Cross-service references.** Services do **not** call each other synchronously. For example, `policy-service` does not check with `customer-service` that a customer exists. This keeps the systems independent, and it is a realistic source of the cross-system orphans the lake must handle (§8.3).
 
@@ -539,8 +540,29 @@ The four source systems are real applications (ADR-018), so CDC and extraction w
 | API docs | springdoc-openapi; specs exported to `contracts/` in CI |
 | Observability | Actuator health/readiness; Micrometer Prometheus registry; JSON logs with a `traceId` |
 | Resilience demo | `chaos` Spring profile, configurable at runtime through an admin endpoint: add latency, return `503` at a set rate, or refuse all requests (simulated outage) |
-| Memory | Each JVM capped with `-Xmx256m` / `-XX:MaxRAMPercentage`, target ≤ 350 MB RSS (§15.2) |
-| Tests | JUnit 5, Spring Boot slice tests (`@WebMvcTest`, `@DataJpaTest`), Testcontainers for PostgreSQL and MongoDB |
+| Memory | Heap sized with `-XX:MaxRAMPercentage` from a 384 MB container limit, target ≤ 350 MB RSS (§15.2, §15.4.4) |
+| Tests | JUnit 6 (the Spring Boot 4 line), Spring Boot slice tests (`@WebMvcTest`, `@DataJpaTest`), Testcontainers for PostgreSQL and MongoDB |
+
+#### 4.7.1 Lifecycle rules and error codes
+
+Rules the contracts above leave open, as implemented in M1. Any transition not listed is refused.
+
+| Service | Allowed transitions | Notes |
+|---|---|---|
+| `policy-service` | `PENDING → ACTIVE`; `ACTIVE → LAPSED`, `CANCELLED` or `EXPIRED` | A `PENDING` policy cannot be cancelled (it never took effect). `/expire` is accepted only once `end_date` has passed (UTC); nothing expires policies automatically in v1, the simulator calls it. `policy_number` is assigned by the database. |
+| `payment-service` | `PENDING → COMPLETED` or `FAILED`; `FAILED → COMPLETED`; `COMPLETED → REFUNDED` | `FAILED → COMPLETED` is a retried collection, which sets `payment_date` then. `REFUNDED` is final. |
+| `claims-service` | `SUBMITTED → UNDER_REVIEW → APPROVED` or `REJECTED`; `APPROVED → PAID` | Review assigns the adjuster. `PAID` and `REJECTED` are final. `claim_id` comes from a per-year counter and skips numbers already taken (e.g. by the legacy path). |
+| `customer-service` | soft delete only | `DELETE` is idempotent and keeps the first `deleted_at`; `404` only for an id that never existed. A deleted customer reads as `404`. |
+
+| Status | When |
+|---|---|
+| `400` | Request validation (field errors in `errors`) |
+| `401` / `403` | Missing or unknown API key / key without the needed role (§13) |
+| `404` | Unknown id |
+| `409` | Transition not allowed from the current status, including concurrent transitions: each transition locks the row (PostgreSQL) or is a conditional update (MongoDB), so exactly one of two racing requests wins |
+| `422` | A business rule on valid input: `approved_amount > claim_amount`, or a claim whose `incident_date` is in the future |
+
+Every error body is RFC 9457 problem+json.
 
 ---
 
@@ -1142,7 +1164,7 @@ Not everything runs at once. Services are grouped into compose profiles.
 | Profile | Services | Approx. RAM (to be measured in M1) |
 |---|---|---|
 | `sources` | 3 × Postgres, MongoDB, generator | ~1.0 GB (databases measured idle in M1: ≈ 310 MiB; generator not yet built) |
-| `apps` | `customer-service`, `policy-service`, `payment-service`, `claims-service` (≤ 350 MB each) | ~1.4 GB |
+| `apps` | `customer-service`, `policy-service`, `payment-service`, `claims-service` (≤ 350 MB each) | ~1.4 GB (measured in M1 after a smoke test: ≈ 1.05 GiB, 210–292 MiB each) |
 | `lake` | Object storage, `platform_meta` Postgres | ~0.5 GB |
 | `spark` | Spark master + 1 worker (2 cores, 2–3 GB) | ~3.0 GB |
 | `catalog` | Hive Metastore (+ its Postgres DB) | ~0.8 GB |
@@ -1361,10 +1383,10 @@ Artifact names follow Spring Boot 4, where each technology has its own starter a
 
 #### 15.4.4 Java runtime and container images
 
-- **One multi-stage Dockerfile template**, `infrastructure/docker/java-service/Dockerfile`:
-  - Build stage: `eclipse-temurin:21-jdk` runs `./mvnw -pl <service> -am package -DskipTests`.
-  - Runtime stage: `eclipse-temurin:21-jre` with Spring Boot layered-JAR extraction (better Docker layer caching), running as a non-root user.
-- **Memory:** container `mem_limit: 384m` with `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=65 -XX:+UseSerialGC"`. This targets ≤ 350 MB RSS, matching the `apps` budget in §15.2. SerialGC is the lowest-overhead collector for small heaps.
+- **One multi-stage Dockerfile template**, `infrastructure/docker/java-service/Dockerfile`. Build context is `services/`; the `SERVICE` build arg selects the module.
+  - Build stage: `eclipse-temurin:21-jdk-noble` (digest-pinned) runs `./mvnw -pl <service> -am package -DskipTests`, with the Maven repository as a BuildKit cache. It installs `unzip`: without it the wrapper downloads the `.tar.gz` distribution, which fails the SHA-256 pinned for the `.zip`.
+  - Runtime stage: `eclipse-temurin:21-jre-noble` (digest-pinned) with Spring Boot layered-JAR extraction (better Docker layer caching), running as non-root uid 10001.
+- **Memory:** container `mem_limit: 384m` with `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=65 -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"`. This targets ≤ 350 MB RSS, matching the `apps` budget in §15.2. SerialGC is the lowest-overhead collector for small heaps. Measured in M1: 210–292 MiB per service.
 - **Health:** compose `healthcheck` on `/actuator/health/readiness`.
 - **`VERSIONS.md` records** Temurin 21 (exact update), the Maven Wrapper's Maven version, Spring Boot, springdoc, Testcontainers, and the object-storage image (SeaweedFS tag and digest).
 
@@ -1384,6 +1406,22 @@ Defined in `infrastructure/compose/sources.yml`. Images are pinned by tag and di
 - **No tables are created here.** Schemas belong to the services (Flyway for PostgreSQL; index creation on startup for MongoDB, §4.7).
 - **Debezium's user and publications** (§13) are not created yet. They are set up in M4. Creating a `REPLICATION` role needs the superuser, so this cannot be a Flyway migration run as `<db>_owner`.
 - **Tests:** `tests/integration/sources/` checks every role against §13, as well as `wal_level` and the UTC server time zone.
+
+#### 15.4.6 Source services (`apps` profile)
+
+Defined in `infrastructure/compose/apps.yml`; one image per service from the §15.4.4 template. Start with `docker compose --profile apps up -d --build --wait`. The databases are in the `apps` profile too, so they start with it.
+
+| Service | Port (127.0.0.1 only) | Database (in-network) | Runtime user / migration user |
+|---|---|---|---|
+| `customer-service` | `CUSTOMER_SERVICE_HOST_PORT` (8081) | `crm-db:5432` | `crm_app` / `crm_owner` (Flyway) |
+| `policy-service` | `POLICY_SERVICE_HOST_PORT` (8082) | `policy-db:5432` | `policy_app` / `policy_owner` (Flyway) |
+| `payment-service` | `PAYMENT_SERVICE_HOST_PORT` (8083) | `payment-db:5432` | `payment_app` / `payment_owner` (Flyway) |
+| `claims-service` | `CLAIMS_SERVICE_HOST_PORT` (8084) | `claims-db:27017` | `claims_app` (indexes created on startup) |
+
+- **Secrets** from `.env`: the `<DB>_DB_APP_PASSWORD` and `<DB>_DB_OWNER_PASSWORD` of each database, plus `SIMULATOR_API_KEY`, `EXTRACTOR_API_KEY` and `ADMIN_API_KEY` (§13). Compose refuses to start if one is missing.
+- **Health:** `/actuator/health/readiness`, which is UP only after migrations ran and the database is reachable.
+- **Open endpoints** (no key): health, info, Prometheus metrics, `/v3/api-docs` and Swagger UI. Every `/v1` endpoint needs the `simulator` key in M1.
+- **On the host** (outside Docker), a service runs with the `local` Spring profile, which reads `.env` and the published database ports.
 
 ---
 
