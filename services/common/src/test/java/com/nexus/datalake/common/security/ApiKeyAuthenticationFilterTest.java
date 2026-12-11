@@ -16,6 +16,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -60,6 +61,22 @@ class ApiKeyAuthenticationFilterTest {
                 .extracting(authority -> authority.getAuthority())
                 .containsExactly("ROLE_EXTRACTOR");
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+    }
+
+    @Test
+    void authenticatesAValidKeyEvenIfAnAnonymousAuthenticationIsAlreadySet() throws Exception {
+        // Spring Security's AnonymousAuthenticationFilter runs before AuthorizationFilter. If
+        // this filter ends up after it, an anonymous token must not hide the presented key.
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new AnonymousAuthenticationToken("key", "anonymousUser",
+                List.of(new SimpleGrantedAuthority("ROLE_ANONYMOUS"))));
+        SecurityContextHolder.setContext(context);
+        AtomicReference<Authentication> seen = new AtomicReference<>();
+
+        this.filter.doFilter(requestWithKey("simulator-key"), new MockHttpServletResponse(),
+                captureAuthentication(seen));
+
+        assertThat(seen.get().getPrincipal()).isEqualTo(ApiKeyRole.SIMULATOR);
     }
 
     @Test

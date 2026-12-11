@@ -12,8 +12,11 @@ import jakarta.servlet.http.HttpServletResponse;
 import tools.jackson.databind.ObjectMapper;
 
 import org.springframework.http.HttpHeaders;
+import org.springframework.security.authentication.AuthenticationTrustResolver;
+import org.springframework.security.authentication.AuthenticationTrustResolverImpl;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -31,16 +34,21 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * can pass through without a key. A presented but invalid key is rejected immediately
  * with {@code 401}.
  *
- * <p>Register it before Spring Security's authorization filter, for example:
+ * <p>Register it before Spring Security's anonymous filter, for example:
  *
  * <pre>
  * http.addFilterBefore(new ApiKeyAuthenticationFilter(properties, objectMapper),
- *         AuthorizationFilter.class);
+ *         AnonymousAuthenticationFilter.class);
  * </pre>
+ *
+ * <p>An anonymous authentication already in the context is not treated as authenticated,
+ * so a key is still honoured if the filter ends up after the anonymous filter.
  */
 public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
 
     public static final String SCHEME = "ApiKey";
+
+    private static final AuthenticationTrustResolver TRUST_RESOLVER = new AuthenticationTrustResolverImpl();
 
     private final ApiKeyProperties properties;
 
@@ -59,7 +67,8 @@ public class ApiKeyAuthenticationFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
-        if (SecurityContextHolder.getContext().getAuthentication() != null) {
+        Authentication existing = SecurityContextHolder.getContext().getAuthentication();
+        if (existing != null && !TRUST_RESOLVER.isAnonymous(existing)) {
             filterChain.doFilter(request, response);
             return;
         }
