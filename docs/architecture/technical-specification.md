@@ -1,0 +1,1552 @@
+# Nexus Insurance — Enterprise Data Lake Platform
+## Technical Specification
+
+| | |
+|---|---|
+| **Status** | Draft v0.5, for review |
+| **Date** | 2026-12-11 |
+| **Changes in v0.2** | Hybrid data strategy: synthetic generator plus optional public datasets (Kaggle or open data) for calibration and seeding (§4.6, ADR-016). External file-based source added (§5.5, ADR-017). Q4 decided. |
+| **Changes in v0.3** | **Spring Boot application layer (required).** The four source systems become Spring Boot services that own their databases (§4.7). Claims are ingested through a paginated, rate-limited Claims API (§5.1). `policy-service` publishes domain events with the transactional outbox pattern (§5.2). A new `data-api-service` serves Gold data and backs the management dashboard (§7.6). The generator becomes a traffic simulator with a separate "legacy import" path (§4.6.8). ADR-018 to ADR-022. Q2 and Q9 decided; Q13 added. |
+| **Changes in v0.4** | **Decisions approved:** Q1: MinIO by default, SeaweedFS as fallback, S3 API only (ADR-002 **Accepted**). Q3: CDC Bronze tables are append-only Apache Iceberg (ADR-003 **Accepted**, amended). Q13: Java 21 LTS with Maven (ADR-023 **Accepted**). New §15.4 configuration plans covering storage, Spark/Iceberg and the Maven build. ADR files created in `docs/decisions/`. Q14 (bucket layout) raised by the storage decision. |
+| **Changes in v0.5** | **Q14 decided: one bucket per layer** (`landing`, `bronze`, `silver`, `gold`, `platform`) with bucket-scoped permissions generated from a single access matrix (ADR-024 **Accepted**). Updated: §6.1 layout and access matrix, all storage paths (§5.1, §5.2, §5.5, §6.5), §13, §15.4.1–15.4.2 (bucket variables, Iceberg namespace locations). No open question now blocks Milestone 1. |
+| **Source** | [project.md](../../project.md) |
+| **Scope** | Requirements, components, data contracts, architecture decisions and milestone acceptance criteria. No implementation yet. |
+
+> **How to review this document.** Each section ends in decisions you can accept or change. Section 17 lists the **open questions** that block Milestone 1. Section 16 lists the **architecture decisions** with a status of *Proposed*. Mark each one Accept, Change or Reject.
+
+---
+
+## Table of contents
+
+1. [Purpose and scope](#1-purpose-and-scope)
+2. [Business context](#2-business-context)
+3. [Architecture overview](#3-architecture-overview)
+4. [Source systems and data contracts](#4-source-systems-and-data-contracts)
+5. [Ingestion](#5-ingestion)
+6. [Data lake storage](#6-data-lake-storage)
+7. [Processing: Bronze → Silver → Gold](#7-processing-bronze--silver--gold)
+8. [Data quality](#8-data-quality)
+9. [Orchestration](#9-orchestration)
+10. [Reliability, idempotency and failure handling](#10-reliability-idempotency-and-failure-handling)
+11. [Schema evolution](#11-schema-evolution)
+12. [Observability](#12-observability)
+13. [Security](#13-security)
+14. [Testing strategy](#14-testing-strategy)
+15. [Environment, resources and repository](#15-environment-resources-and-repository)
+16. [Architecture decision records](#16-architecture-decision-records)
+17. [Open questions for review](#17-open-questions-for-review)
+18. [Milestones and acceptance criteria](#18-milestones-and-acceptance-criteria)
+19. [Glossary](#19-glossary)
+
+---
+
+## 1. Purpose and scope
+
+### 1.1 Goal
+Build a centralized data platform that brings together four independent operational systems of the fictional insurer **Nexus Insurance**. It makes their combined data available for analytics, using both batch and real-time (CDC) ingestion, a medallion data lake, distributed processing, orchestration and monitoring.
+
+The project is a **portfolio piece**. Every capability it claims must be backed by evidence: tests, benchmarks, dashboards or runbooks.
+
+### 1.2 In scope
+- Four simulated source systems, each with its own database: 3 × PostgreSQL, 1 × MongoDB.
+- A data generator that produces realistic records, ongoing changes and deliberately injected data defects. Its statistical behaviour can optionally be calibrated from public datasets (Kaggle or open data).
+- Batch ingestion (Python; NiFi later) and CDC ingestion (Debezium → Kafka → Spark Structured Streaming).
+- One external, file-based source: public reference data delivered through a landing zone.
+- **A Spring Boot application layer at both ends of the platform:**
+  - Four business services that produce the source data through REST APIs, each owning its own database.
+  - A Data API service that serves Gold data to other applications and backs the management dashboard.
+- A medallion lake (Bronze, Silver, Gold) on S3-compatible object storage, with Parquet and Apache Iceberg.
+- PySpark batch and streaming transformations.
+- A data quality framework with quarantine.
+- Airflow orchestration with retries, backfill and recovery.
+- SQL serving (Trino first, Hive later) and BI dashboards.
+- Prometheus and Grafana monitoring and alerting.
+- Unit, integration and end-to-end tests, plus CI.
+- Documentation: architecture, data dictionary, runbooks and ADRs.
+- Later phases: HDFS/YARN deployment and selected Azure deployment.
+
+### 1.3 Out of scope
+- Real customer data. All business records are synthetic, and real PII is never loaded. Public datasets are used only for statistical calibration, optional seeding and reference data, and only after a licence and PII check (§13).
+- Multi-currency accounting, tax or actuarial modelling.
+- High availability of the local environment. Single-node Kafka and a single Spark worker are acceptable, and the documentation says so.
+- Machine learning or predictive models.
+- A customer-facing UI. The Spring Boot services expose APIs only. The management dashboard is for engineers (Section 12.5) and is capped at about 10% of effort.
+- Full microservice concerns such as service discovery, an API gateway, distributed tracing across services and Kubernetes. The services are deliberately thin; the Data Engineering platform remains the focus.
+
+### 1.4 Guiding principles
+1. **Sources stay independent.** No cross-database foreign keys and no shared schema. Integration happens in the lake.
+2. **Bronze is immutable and replayable.** Every downstream table can be rebuilt from Bronze.
+3. **Every pipeline is idempotent.** Re-running any run, for any time window, gives the same result.
+4. **Bad data is quarantined, never silently dropped.** Every rejected record has a recorded reason.
+5. **Measured, not claimed.** Performance and freshness figures come from benchmarks, and each one records its hardware and configuration.
+6. **Introduce technology progressively.** A component joins only in the milestone that needs it.
+
+---
+
+## 2. Business context
+
+### 2.1 Business questions → Gold datasets
+
+| # | Business question | Answered by | Key metric definition |
+|---|---|---|---|
+| Q1 | How many customers have active insurance policies? | `gold.customer_360`, `gold.policy_performance` | A customer is *active* if they have ≥ 1 policy with `status = 'ACTIVE'` and `start_date ≤ as_of_date ≤ end_date` |
+| Q2 | How much money did the company receive this month? | `gold.monthly_revenue` | Sum of `amount` for payments with `status = 'COMPLETED'`, grouped by the UTC month of `payment_date`, minus refunds in the same month |
+| Q3 | Which types of insurance generate the most claims? | `gold.claims_analytics` | Claim count and claim amount by `policy_type` and month of `filed_at` |
+| Q4 | How long does it take to process a claim? | `gold.claims_analytics` | `processing_days = closed_at − filed_at`, where `closed_at` is the first time the claim reached `APPROVED`, `REJECTED` or `PAID`. Reported as average, p50 and p90 |
+| Q5 | Which customers have overdue payments? | `gold.payment_delinquency` | A payment is *overdue* if `status IN ('PENDING','FAILED')` and `due_date < as_of_date`. Grouped into buckets of 1–30, 31–60, 61–90 and 90+ days |
+
+These definitions are the **contract with the business**. Changing one requires a version bump of the Gold dataset (Section 7.4).
+
+### 2.2 Users
+
+| Persona | Needs | Interface |
+|---|---|---|
+| Business analyst | Trusted, documented Gold tables | Trino SQL, Superset |
+| Data engineer (you) | Pipeline status, failures, data quality, lineage | Airflow UI, Grafana, Spark UI, management dashboard |
+| Downstream application (e.g. a call-centre app) | Fast lookup of trusted customer data | `data-api-service` REST API |
+| Interviewer / reviewer | A live end-to-end demonstration with evidence | Demo script (`docs/runbooks/demo.md`) |
+
+---
+
+## 3. Architecture overview
+
+### 3.1 Target architecture
+
+```mermaid
+flowchart LR
+  subgraph SRC["1. Source systems (independent)"]
+    subgraph APPS["Spring Boot business services"]
+      CSVC[customer-service]
+      PSVC[policy-service]
+      PAYSVC[payment-service]
+      CLSVC[claims-service<br/>Claims API]
+    end
+    CRM[(Customer DB<br/>PostgreSQL)]
+    POL[(Policy DB<br/>PostgreSQL + outbox)]
+    PAY[(Payment DB<br/>PostgreSQL)]
+    CLM[(Claims DB<br/>MongoDB)]
+    GEN[[Data generator / simulator]]
+    PUB[/Public datasets<br/>Kaggle, open data/]
+    LZ[(Landing zone<br/>external files)]
+  end
+
+  subgraph ING["2. Ingestion"]
+    PYB[Python batch extractors]
+    NIFI[Apache NiFi<br/>Phase 2 POC]
+    DBZ[Debezium<br/>Kafka Connect]
+    KAF[(Apache Kafka<br/>KRaft)]
+  end
+
+  subgraph LAKE["3. Data lake (S3-compatible object storage)"]
+    BR[Bronze<br/>raw, append-only]
+    SI[Silver<br/>clean, current-state + quarantine]
+    GO[Gold<br/>business datasets]
+  end
+
+  subgraph PROC["4. Processing"]
+    SPB[Spark batch]
+    SPS[Spark Structured Streaming]
+  end
+
+  subgraph SERVE["5. Serving"]
+    CAT[(Iceberg catalog<br/>Hive Metastore)]
+    TRI[Trino / Hive]
+    BI[Superset]
+    DAPI[data-api-service<br/>Spring Boot]
+    DOWN[Downstream apps /<br/>management dashboard]
+  end
+
+  subgraph OPS["6. Platform operations"]
+    AF[Apache Airflow]
+    META[(platform_meta<br/>PostgreSQL)]
+    PROM[Prometheus]
+    GRAF[Grafana]
+  end
+
+  PUB -. calibration profile / optional seed .-> GEN
+  PUB -- reference files --> LZ
+  GEN -- API traffic --> CSVC & PSVC & PAYSVC & CLSVC
+  GEN -. legacy import / defects .-> CRM & POL & PAY & CLM
+  CSVC --> CRM
+  PSVC --> POL
+  PAYSVC --> PAY
+  CLSVC --> CLM
+  CRM & POL --> PYB --> BR
+  CLSVC -- paged Claims API --> PYB
+  LZ --> PYB
+  CLM -. Phase 2 .-> NIFI -.-> BR
+  PAY -- table CDC --> DBZ
+  POL -- outbox events --> DBZ
+  DBZ --> KAF --> SPS --> BR
+  SPS --> SI
+  BR --> SPB --> SI --> SPB --> GO
+  GO --> CAT --> TRI --> BI
+  TRI --> DAPI --> DOWN
+  META & PROM -.-> DAPI
+  AF --> PYB & SPB
+  PYB & SPB & SPS --> META
+  PYB & SPB & SPS & KAF & DBZ --> PROM --> GRAF
+```
+
+### 3.2 Component responsibilities
+
+| Component | Responsibility | Does **not** do | Introduced |
+|---|---|---|---|
+| Business services (Spring Boot): `customer-service`, `policy-service`, `payment-service`, `claims-service` | Own their database and schema (Flyway); expose REST APIs; enforce business rules and status lifecycles; `policy-service` writes outbox events; `claims-service` exposes the extraction API | Know about the lake, or about each other's databases | M1 (outbox M4, extraction API M2) |
+| Data generator / traffic simulator | Bulk "legacy import" seed directly into the databases; continuous realistic traffic **through the service APIs**; defect injection through the legacy path; samples from a statistical profile | Write to the lake | M1 |
+| Calibration tool (`generator calibrate`) | Fits a generator profile from a downloaded public dataset; records provenance and licence | Run at generator runtime, or commit raw public data | M1 (optional) |
+| Python batch extractors | Incremental extraction from the Customer DB, Policy DB and Claims DB; land raw data in Bronze; record batch metadata | Clean or transform data | M1 |
+| File ingestion job | Picks up external files from the landing zone; validates them against a contract; lands them in Bronze; archives or rejects each file | Transform data | M2 |
+| Object storage: MinIO (default), SeaweedFS (fallback); ADR-002 | Store all lake files, Iceberg data and metadata, and Spark checkpoints; accessed **only through the S3 API** | Act as the source of truth for metadata (the catalog does that) | M1 |
+| `platform_meta` DB | Watermarks, batch runs, DQ results, dataset registry; also feeds the dashboard | Hold business data | M1 |
+| Apache Spark (batch) | Bronze → Silver → Gold transformations, DQ checks, table maintenance | Extract from sources | M3 (M2 may use local PySpark) |
+| Apache Iceberg | Table format for Silver and Gold: ACID `MERGE`, snapshots, schema evolution, time travel | — | M2 |
+| Iceberg catalog (Hive Metastore) | Table metadata shared by Spark and Trino | — | M2/M3 |
+| Debezium on Kafka Connect | Capture row changes from the Payment DB through logical replication and publish them to Kafka | Transform events | M4 |
+| Apache Kafka | Durable, ordered (per key) event log for CDC events plus a dead-letter queue (DLQ) | Long-term storage (retention 7 days) | M4 |
+| Spark Structured Streaming | Consume CDC events → Bronze (append) and Silver (upsert) | Build Gold aggregates | M4 |
+| Apache Airflow | Schedule and coordinate batch pipelines, retries, backfills, health checks | Run the long-lived streaming job (ADR-012) | M5 |
+| Trino | Distributed SQL over Iceberg Gold and Silver tables | — | M3 |
+| `data-api-service` (Spring Boot) | Serves Gold datasets as secured REST endpoints (via Trino JDBC); backend of the management dashboard (`platform_meta`, Airflow REST API, Prometheus) | Transform data, or write to the lake | M6 |
+| Hive (HiveServer2) | SQL serving on the Hadoop stack | — | M7 |
+| Prometheus, Grafana, Alertmanager | Metrics collection, dashboards, alerts | — | M6 |
+| Apache NiFi | Visual-flow ingestion proof of concept, compared against Python (Section 5.4) | Replace Python ingestion | M5/M6 |
+| HDFS / YARN | Alternative storage and resource manager deployment | Run at the same time as MinIO on the laptop | M7 |
+
+### 3.3 Ingestion ownership rule
+
+Each source table has **exactly one ingestion path at a time** (ADR-005). This prevents batch and CDC from writing conflicting versions of the same record.
+
+| Source table | M1–M3 | M4 onward |
+|---|---|---|
+| `crm.customers` | Python batch | Python batch |
+| `policy.policies` | Python batch | Python batch (table state) |
+| `policy.policy_events` (outbox) | — | **Debezium outbox CDC** (a separate entity: business events, not table rows) |
+| `payments.payments` | Python batch | **Debezium CDC only**. The initial load comes from the Debezium snapshot. The batch extractor for payments is disabled. |
+| `claims.claims` | M1: Python batch directly from MongoDB. **M2 onward: Python batch through the Claims API** (direct MongoDB access is then switched off) | Claims API (NiFi POC reads MongoDB directly into a separate, isolated path) |
+| `external.<dataset>` (files) | File ingestion (from M2) | File ingestion |
+
+---
+
+## 4. Source systems and data contracts
+
+### 4.1 General conventions (all sources)
+- Each source system is a **Spring Boot service plus its own database** (§4.7). The service owns the schema through **Flyway migrations**. No other component changes the schema; the data platform only reads.
+- Every timestamp is `TIMESTAMPTZ`, stored and processed in **UTC**.
+- Money is `NUMERIC(12,2)` / `DECIMAL(12,2)` in the single currency **USD** (ADR-013). Never use float.
+- Every mutable table has `created_at` and `updated_at`. `updated_at` is maintained by a **database trigger**, not only by JPA, so rows written by the legacy import path (§4.6.8) also get it. It is the incremental-extraction watermark.
+- Tables ingested by batch use **soft deletes** (`deleted_at`), because batch extraction cannot see hard deletes (ADR-011). The CDC-ingested Payment DB may hard-delete, because Debezium captures deletes.
+- Cross-system references, such as `policies.customer_id`, are **logical only**, with no foreign key.
+- Each contract is stored as a versioned YAML file in `contracts/<source>/<entity>.yaml`. The tables below are the human-readable form.
+
+### 4.2 Customer Management System: `crm_db` (PostgreSQL)
+
+**Table `public.customers`**
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `customer_id` | `BIGINT` | no | PK, identity |
+| `first_name` | `VARCHAR(100)` | no | |
+| `last_name` | `VARCHAR(100)` | no | |
+| `email` | `VARCHAR(255)` | yes | Not normalized at the source; mixed case and whitespace are possible |
+| `phone` | `VARCHAR(30)` | yes | Free format |
+| `date_of_birth` | `DATE` | yes | |
+| `address_line` | `VARCHAR(255)` | yes | |
+| `city` | `VARCHAR(100)` | yes | |
+| `country_code` | `CHAR(2)` | yes | ISO 3166-1 alpha-2 |
+| `registration_date` | `DATE` | no | |
+| `created_at` | `TIMESTAMPTZ` | no | |
+| `updated_at` | `TIMESTAMPTZ` | no | Indexed; watermark column |
+| `deleted_at` | `TIMESTAMPTZ` | yes | Soft delete |
+
+Update profile: low volume. Address and email changes happen occasionally.
+
+Known source gap (deliberate, documented): the `customer-service` **v1** API checks only that `email` is non-blank and does not validate its format. This mirrors a common real-world legacy gap, and the data quality layer must catch the result (`CUS-002`). A v2 endpoint with strict validation arrives in M6 and exercises API versioning (§11).
+
+### 4.3 Policy Management System: `policy_db` (PostgreSQL)
+
+**Table `public.policies`**
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `policy_id` | `BIGINT` | no | PK |
+| `policy_number` | `VARCHAR(20)` | no | Unique business key, e.g. `POL-2026-000123` |
+| `customer_id` | `BIGINT` | no | Logical reference to the CRM |
+| `policy_type` | `VARCHAR(20)` | no | `AUTO`, `HOME`, `HEALTH`, `LIFE`, `TRAVEL` |
+| `premium_amount` | `NUMERIC(12,2)` | no | Per billing period |
+| `billing_frequency` | `VARCHAR(10)` | no | `MONTHLY`, `QUARTERLY`, `ANNUAL` |
+| `start_date` | `DATE` | no | |
+| `end_date` | `DATE` | no | |
+| `status` | `VARCHAR(12)` | no | `PENDING`, `ACTIVE`, `LAPSED`, `CANCELLED`, `EXPIRED` |
+| `created_at` / `updated_at` / `deleted_at` | `TIMESTAMPTZ` | | As in the CRM |
+
+**Table `public.outbox`** (from M4): the transactional outbox (ADR-020).
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | `UUID` | no | PK; becomes the event's `event_id` |
+| `aggregate_type` | `VARCHAR(50)` | no | `Policy`; routes the event to topic `nexus.policy.events` |
+| `aggregate_id` | `VARCHAR(50)` | no | `policy_id`; becomes the Kafka message key, so events for one policy stay ordered |
+| `event_type` | `VARCHAR(50)` | no | `PolicyCreated`, `PolicyActivated`, `PolicyLapsed`, `PolicyCancelled`, `PolicyExpired`, `PremiumChanged` |
+| `event_version` | `INT` | no | Payload schema version (§11) |
+| `payload` | `JSONB` | no | The business event, e.g. `{policyId, customerId, policyType, oldStatus, newStatus, effectiveDate}` |
+| `occurred_at` | `TIMESTAMPTZ` | no | |
+
+`policy-service` inserts the outbox row **in the same database transaction** as the policy change. Either both are committed or neither is, so no event is lost and no event is invented. Debezium reads outbox inserts from the WAL, so a scheduled job deletes outbox rows older than 24 h.
+
+### 4.4 Payment Management System: `payment_db` (PostgreSQL, CDC-enabled)
+
+**Table `public.payments`**: each row is one billed instalment and its settlement.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `payment_id` | `BIGINT` | no | PK; also the Kafka message key |
+| `policy_id` | `BIGINT` | no | Logical reference |
+| `customer_id` | `BIGINT` | no | Logical reference (denormalized at the source, as real billing systems often do) |
+| `amount` | `NUMERIC(12,2)` | no | Always positive; refunds are shown by `status` |
+| `currency` | `CHAR(3)` | no | `USD` |
+| `due_date` | `DATE` | no | |
+| `payment_date` | `TIMESTAMPTZ` | yes | Set when `COMPLETED` |
+| `method` | `VARCHAR(20)` | yes | `CARD`, `BANK_TRANSFER`, `DIRECT_DEBIT` |
+| `status` | `VARCHAR(12)` | no | `PENDING`, `COMPLETED`, `FAILED`, `REFUNDED` |
+| `created_at` / `updated_at` | `TIMESTAMPTZ` | no | |
+
+CDC prerequisites:
+- `wal_level = logical`
+- A dedicated replication user
+- A publication covering `payments` only
+- `REPLICA IDENTITY FULL` on `payments`, so update and delete events carry the full before-image
+
+Update profile: the highest-volume table, with a continuous stream of inserts and `PENDING → COMPLETED/FAILED` transitions.
+
+### 4.5 Claims Management System: `claims_db` (MongoDB)
+
+**Collection `claims`**: semi-structured, nested documents.
+
+```json
+{
+  "_id": "ObjectId(...)",
+  "claim_id": "CLM-2026-004512",
+  "customer_id": 501,
+  "policy_id": 9012,
+  "claim_type": "COLLISION",
+  "incident_date": "2026-11-28",
+  "filed_at": "2026-11-29T10:15:00Z",
+  "claim_amount": "NumberDecimal(\"4200.00\")",
+  "approved_amount": null,
+  "status": "UNDER_REVIEW",
+  "status_history": [
+    { "status": "SUBMITTED",    "at": "2026-11-29T10:15:00Z" },
+    { "status": "UNDER_REVIEW", "at": "2026-11-30T08:02:00Z" }
+  ],
+  "adjuster": { "id": "ADJ-17", "name": "..." },
+  "documents": [ { "type": "PHOTO", "uri": "..." } ],
+  "updated_at": "2026-11-30T08:02:00Z"
+}
+```
+
+- `status` lifecycle: `SUBMITTED → UNDER_REVIEW → (APPROVED → PAID) | REJECTED`
+- `claim_type` depends on the policy type. For example, AUTO has `COLLISION`, `THEFT` and `GLASS`, and HOME has `FIRE`, `WATER_DAMAGE` and `THEFT`.
+- Index on `updated_at` for incremental extraction.
+- Schema drift is **expected**. Optional fields appear over time, which exercises Section 11.
+
+**Claims extraction API** (`claims-service`, from M2; ADR-021). This is the only way the data platform reads claims from M2 onward.
+
+```
+GET /v1/claims?updatedSince=2026-12-11T00:00:00Z&limit=500&cursor=<opaque>
+Authorization: ApiKey <extraction key>
+
+200 OK
+{
+  "items": [ { ...claim document... } ],
+  "nextCursor": "eyJ1cGRhdGVkQXQiOi4uLn0=",   // null on the last page
+  "asOf": "2026-12-11T10:00:00Z"
+}
+```
+
+| Behaviour | Specification |
+|---|---|
+| Ordering | Sorted by `(updatedAt, claimId)`, so paging is stable while data changes |
+| Cursor | Opaque, encoding the last `(updatedAt, claimId)`; keyset pagination, never `OFFSET` |
+| Page size | `limit` from 1 to 1000; default 500 |
+| Rate limit | 10 requests/s per API key. Excess requests get `429 Too Many Requests` with a `Retry-After` header |
+| Errors | `503` when the service is unhealthy or the chaos profile is active; problem+json error bodies |
+| Contract | OpenAPI 3 spec generated by springdoc and committed to `contracts/claims/claims-api-v1.yaml`. The Python extractor's contract test runs against it (§14) |
+| Fields | The full document, including `status_history`, unchanged. The API does not flatten or "clean" anything, so Bronze stays faithful |
+
+### 4.6 Data generator, simulator and data strategy
+
+#### 4.6.1 Data strategy: synthetic first, public data for realism (ADR-016)
+
+| Data source | Used for | Required? |
+|---|---|---|
+| **Synthetic generator** | All records in the four source systems; continuous change for incremental batch and CDC; controlled defects; any scale needed for benchmarks | **Yes** |
+| **Public dataset → calibration** | Fits a *statistical profile* (distributions, mixes, correlations), so generated data behaves like real insurance data | Optional. The built-in `default` profile works without it. |
+| **Public dataset → seed** | Optional realistic starting history, mapped into the four databases | Optional |
+| **Public reference data → external source** | A file-based ingestion pipeline (§5.5) | Yes, from M2 |
+
+Why the generator is still required:
+- Public datasets are static, so they cannot drive CDC.
+- They are usually one flat table, not four linked systems.
+- Their defects are unknown, so they cannot serve as a DQ answer key.
+- They are small, typically thousands of rows, so they cannot support the 1M–50M benchmarks.
+
+Public data's role is to make the synthetic data **realistic**, not to replace it.
+
+#### 4.6.2 Generator modes
+
+| Mode | Purpose |
+|---|---|
+| `seed --size {small,medium,large} [--profile <name>]` | Bulk initial load through the **legacy import path** (direct database writes, §4.6.8). Small: 10k customers / ~200k payments. Medium: 100k / ~2M. Large: benchmark sizes (Section 18, M3). |
+| `seed --from-dataset <name>` | Optional: build the starting history from a public dataset (§4.6.4) |
+| `simulate --rate N/s [--profile <name>]` | Continuous realistic traffic **through the Spring Boot service APIs** (sign-ups, policy sales, payments, claims and their lifecycles), to drive incremental batch and CDC |
+| `calibrate --dataset <name>` | Fit a profile from a downloaded public dataset (§4.6.3) |
+| `report` | Compare generated data with its profile (realism check, §4.6.7) |
+| `inject-defects` | Applies the configured defect rates (§4.6.6) |
+
+#### 4.6.3 Statistical profiles and calibration
+
+The generator never samples uniformly at random. It samples from a **profile**, a versioned YAML file in `generator/profiles/`.
+
+| Profile parameter | Example | Drives |
+|---|---|---|
+| Customer age distribution | Empirical quantiles | `date_of_birth` |
+| Country mix | `{US: 0.4, CA: 0.2, …}` | `country_code` |
+| Policies per customer; policy-type mix | `AUTO 35%, HEALTH 25%, …` | Policy creation |
+| Premium by `policy_type` × age band | Lognormal parameters or quantiles | `premium_amount` |
+| Billing-frequency mix | `MONTHLY 70%, …` | Payment schedule |
+| Payment behaviour segments | On-time 85%, sometimes late 12%, chronically late 3%, with a days-late distribution per segment | Payment status transitions; delinquency in Gold |
+| Claim frequency per policy-year by `policy_type` | `AUTO 0.12, HOME 0.05, …` | Claim creation |
+| `claim_type` mix per `policy_type` | `AUTO: COLLISION 60%, THEFT 15%, …` | `claim_type` |
+| Claim amount by `claim_type` | Quantiles | `claim_amount` |
+| Approval rate and processing-time distribution by `claim_type` | `p50 = 6 days, p90 = 21 days` | Claim lifecycle, Q4 metric |
+| Seasonality (optional) | More AUTO claims in winter months | Time pattern in Gold |
+
+**Calibration workflow**
+1. `scripts/download_public_data.py <dataset>` downloads into `data/external/<dataset>/`, which is **git-ignored**. The Kaggle API token is read from the environment or `~/.kaggle/kaggle.json` and is never committed.
+2. `generator calibrate --dataset <name>` reads the raw data. A mapping file, `generator/calibration/<name>.yaml`, says which public columns calibrate which profile parameters (for example `charges → premium by age band`). The tool fits **only** the mapped parameters.
+3. The tool writes `generator/profiles/<name>.yaml` with a **provenance block**: dataset name, source URL, licence, download date, file checksum, and which parameters were *calibrated* and which were *assumed*.
+4. The profile is committed; the raw dataset is not. The generator needs only the profile at runtime, so a fresh clone runs **without a Kaggle account**, using `default.yaml`, whose values are hand-written, documented assumptions.
+
+Example profile excerpt:
+
+```yaml
+profile: kaggle_auto_claims_v1
+provenance:
+  dataset: <kaggle owner/dataset-slug>
+  licence: CC0-1.0
+  downloaded: 2026-12-15
+  sha256: 9f2c…
+  calibrated: [claim_amount_by_type, claim_frequency.AUTO]
+  assumed: [payment_behaviour, country_mix]      # dataset has no such fields
+claim_amount_by_type:
+  COLLISION: {p10: 450, p50: 2100, p90: 9800, p99: 31000}
+claim_frequency:
+  AUTO: 0.12
+```
+
+**Choosing public datasets (done in M1).** A candidate must meet all of these:
+- **Licence** permits reuse (for example CC0, CC BY or ODbL). An unknown or "other" licence means reject.
+- **No real personal data.**
+- **Documented origin.**
+- **At least one field** that calibrates a profile parameter: premium, claim amount, claim type, age, claim frequency or processing time.
+
+Typical candidates:
+- A medical-cost dataset (age, BMI, smoker, region → charges), which shapes HEALTH premiums by age.
+- A car-insurance claims dataset, which shapes AUTO claim frequency and amounts.
+
+The final choices and their licences are recorded in `docs/data-sources.md`.
+
+Public insurance datasets almost never contain payment history. Payment behaviour therefore stays **assumed**, and the documentation says so. Analyses built on it are labelled as being based on simulated behaviour.
+
+#### 4.6.4 Seeding from a public dataset (optional)
+
+`seed --from-dataset <name>` uses a mapping file to turn each public row into a customer, a policy and, where the fields exist, claims. Fields the public data lacks (IDs, names, emails, addresses) are filled with Faker. Payments are derived from each policy's premium and billing frequency, using the profile's payment behaviour. After seeding, `simulate` continues as normal.
+
+**Limitation:** public datasets are small, so this mode gives a realistic *starting history* only. It is never used for scale benchmarks, which always use `seed --size large`.
+
+#### 4.6.5 Cross-system consistency
+
+The generator is the only component that knows about all four systems. It keeps a registry of IDs: in simulate mode it takes them from the API responses, and in seed mode it assigns them itself. This guarantees:
+- Every policy references an existing customer, except for injected orphans.
+- Payments follow each policy's premium and billing frequency.
+- Claims are filed only on policies that were active on `incident_date`, and `claim_type` matches `policy_type`.
+
+Writes go to each service or database **independently**, with no distributed transaction. This naturally creates short timing gaps between systems, the realistic "orphans in flight" that §8.3 handles.
+
+#### 4.6.6 Determinism and defect injection
+
+All randomness comes from a single configurable seed, so the same seed, profile and size always produce the same data. This keeps tests and benchmarks repeatable.
+
+Defects injected by default (configurable):
+
+| Defect | Default rate | Expected handling |
+|---|---|---|
+| Uppercase or whitespace-padded email | 10% | Normalized in Silver (valid) |
+| Invalid email format | 1% | Quarantined (`CUS-002`) |
+| Missing email | 2% | Valid but flagged (email is optional) |
+| Implausible date of birth (future, or age < 18 or > 110) | 0.5% | Quarantined (`CUS-003`) |
+| Policy `end_date < start_date` | 0.3% | Quarantined (`POL-002`) |
+| Orphan reference (policy → nonexistent customer) | 0.5% | Flagged, re-checked, escalated after 24 h (Section 8.3) |
+| Duplicate delivery of the same record version | 1% | Deduplicated in Silver |
+| `approved_amount > claim_amount` | 0.3% | Quarantined (`CLM-002`) |
+| Malformed CDC payload (injected into Kafka directly in tests) | test-only | Sent to the DLQ |
+
+The generator **logs a ground-truth manifest** of what it injected. Tests compare the DQ results against this manifest (Section 14).
+
+#### 4.6.7 Realism check
+
+`generator report` compares a generated dataset with its profile: quantiles of numeric distributions, category shares and rates. A CI test fails if:
+- a quantile deviates by more than **5%**, or
+- a category share deviates by more than **2 percentage points**.
+
+This proves the generator does what its profile says. The report is saved in `docs/data-sources.md` for each profile used in benchmarks.
+
+#### 4.6.8 Two write paths into the source systems (ADR-019)
+
+| Path | Who uses it | Validation | Represents |
+|---|---|---|---|
+| **API path** | `simulate` (normal traffic) | Full service validation and business rules, except the documented `customer-service` v1 email gap (§4.2) | Day-to-day application usage |
+| **Legacy import path** | `seed` (bulk load), `inject-defects` | **None.** Direct SQL or Mongo writes that bypass the services | An old migration script or batch import, which is how bad data really enters company systems |
+
+Why there are two paths:
+- If everything went through strictly validated APIs, the lake would receive almost no bad data, and the data quality layer could not be demonstrated.
+- Bulk-seeding millions of rows over REST is too slow for benchmarks.
+
+Every row written by the legacy path is marked in the generator's ground-truth manifest, so tests can tell where each defect came from.
+
+### 4.7 Business services (Spring Boot)
+
+The four source systems are real applications (ADR-018), so CDC and extraction work against data that applications actually produced.
+
+| Service | Database | Key endpoints (v1) | Business rules enforced |
+|---|---|---|---|
+| `customer-service` | `crm_db` (PostgreSQL) | `POST /v1/customers`, `PATCH /v1/customers/{id}`, `DELETE /v1/customers/{id}` (soft delete) | Required names, registration date; v1 email gap (§4.2) |
+| `policy-service` | `policy_db` (PostgreSQL) | `POST /v1/policies`, `POST /v1/policies/{id}/activate`, `/lapse`, `/cancel` | Status state machine (`PENDING → ACTIVE → LAPSED/CANCELLED/EXPIRED`); `end_date ≥ start_date`; premium > 0; **writes outbox events** (M4) |
+| `payment-service` | `payment_db` (PostgreSQL) | `POST /v1/payments` (bill an instalment), `POST /v1/payments/{id}/complete`, `/fail`, `/refund` | A payment cannot be completed twice; a refund only after completion; `payment_date` set on completion |
+| `claims-service` | `claims_db` (MongoDB) | `POST /v1/claims`, `POST /v1/claims/{id}/review`, `/approve`, `/reject`, `/pay`; **`GET /v1/claims` extraction API** (§4.5) | Claim lifecycle; `approved_amount ≤ claim_amount`; appends to `status_history` on every transition |
+
+**Cross-service references.** Services do **not** call each other synchronously. For example, `policy-service` does not check with `customer-service` that a customer exists. This keeps the systems independent, and it is a realistic source of the cross-system orphans the lake must handle (§8.3).
+
+**Conventions (all services, including `data-api-service`)**
+
+| Area | Choice |
+|---|---|
+| Language and runtime | **Java 21 LTS** (ADR-023), Eclipse Temurin distribution; the current Spring Boot release (it must support Java 21), pinned in `infrastructure/VERSIONS.md`. Virtual threads enabled (`spring.threads.virtual.enabled=true`): the services are I/O-bound, and this keeps thread memory low. |
+| Build | **Maven** multi-module build: `services/pom.xml` is the parent and aggregator, and each module has its own `pom.xml`. A shared `common` module holds error handling, API-key security, the chaos profile and logging. Maven Wrapper (`./mvnw`). Details in §15.4.3. |
+| Persistence | Spring Data JPA (PostgreSQL), Spring Data MongoDB (claims); Flyway for PostgreSQL schemas; Mongo indexes created on startup |
+| API docs | springdoc-openapi; specs exported to `contracts/` in CI |
+| Observability | Actuator health/readiness; Micrometer Prometheus registry; JSON logs with a `traceId` |
+| Resilience demo | `chaos` Spring profile, configurable at runtime through an admin endpoint: add latency, return `503` at a set rate, or refuse all requests (simulated outage) |
+| Memory | Each JVM capped with `-Xmx256m` / `-XX:MaxRAMPercentage`, target ≤ 350 MB RSS (§15.2) |
+| Tests | JUnit 5, Spring Boot slice tests (`@WebMvcTest`, `@DataJpaTest`), Testcontainers for PostgreSQL and MongoDB |
+
+---
+
+## 5. Ingestion
+
+### 5.1 Batch ingestion (Python)
+
+**Algorithm (per source entity, per run):**
+
+1. Read `last_watermark` from `platform_meta.ingestion_watermarks`.
+2. Compute the window: `[last_watermark − overlap, extraction_start)`. The default `overlap` is 5 minutes, to catch rows from transactions that committed late.
+3. Compute a deterministic `batch_id = sha256(source | entity | window_start | window_end)[:16]` (ADR-006).
+4. Register the batch in `platform_meta.batch_runs` with status `RUNNING`.
+5. Extract `WHERE updated_at >= window_start AND updated_at < window_end`, using a server-side cursor and a configurable chunk size (default 50k rows).
+6. Write the chunks as Parquet to a **staging prefix** in the Bronze bucket, `s3a://bronze/_staging/<batch_id>/`. Add the Bronze metadata columns (Section 6.3) and do **no business transformation**.
+7. Move the staged files into the final Bronze path, then mark the batch `COMMITTED` together with its row count and file list (the manifest).
+8. Advance the watermark to `window_end`, but **only after** the commit.
+9. Emit metrics: rows, bytes, duration, lag (Section 12).
+
+**Guarantees.** A failure anywhere before step 7 leaves no visible Bronze data, and the watermark does not move. Re-running the same window writes the same `batch_id` to the same path and replaces it, so there are no duplicates. Rows extracted twice because of the overlap window are removed by Silver deduplication on `(pk, source_version)`.
+
+**MongoDB specifics.** The extractor stores the full original document as a JSON string column `_raw_document`, plus the promoted keys `claim_id`, `updated_at` and `_id`. It does not flatten the document; that is Silver's job. This keeps Bronze faithful even under schema drift.
+
+**Connection resilience.** On connection errors, retry 5 times with exponential backoff and jitter. After that the task fails and Airflow's retry policy takes over (Section 9.3).
+
+**API extraction (claims, from M2).** The claims extractor reads the Claims API (§4.5) instead of MongoDB. The same steps 1–9 apply, with these differences:
+- The window maps to `updatedSince = window_start − overlap`. The extractor follows `nextCursor` until it is null or until it reaches records with `updatedAt ≥ window_end`.
+- **`429` responses:** the extractor waits for `Retry-After` and retries without counting it as a failure. It also self-limits below the published rate.
+- **`5xx` responses and timeouts:** exponential backoff, up to 5 attempts per page.
+- **Resumable paging:** after each page is written to staging, the last cursor is stored in `batch_runs`. A retried task resumes from that cursor instead of page 1. The output is unchanged, because the same window always yields the same pages.
+- Each item is stored in `_raw_document` exactly as the API returned it.
+
+### 5.2 CDC ingestion (Debezium → Kafka → Spark)
+
+**Debezium connector (`payments-cdc`):**
+- PostgreSQL connector, `pgoutput` plugin, dedicated replication slot and publication.
+- `snapshot.mode = initial`: the first start loads all existing rows as `op = 'r'` events.
+- Topic `nexus.payment_db.public.payments`, 3 partitions, **message key = `payment_id`**. This guarantees per-payment ordering within a partition.
+- Converter: JSON with the Debezium envelope (`before`, `after`, `op`, `ts_ms`, `source.lsn`, `source.txId`). Schema Registry and Avro are deferred (ADR-008).
+- Heartbeats enabled, so the replication slot advances even when the table is quiet. This prevents WAL growing on the source.
+- Kafka Connect DLQ topic `dlq.payments-cdc` for conversion failures.
+
+**Streaming job (`stream_payments_cdc`):**
+- Reads from Kafka with `startingOffsets = earliest` on the first run; after that, it resumes from the checkpoint.
+- The checkpoint is stored in the platform bucket at `s3a://platform/checkpoints/stream_payments_cdc/` (and `…/stream_policy_events/` for the outbox stream).
+- Micro-batch trigger every 30 s (configurable).
+- For each micro-batch (`foreachBatch`):
+  1. Parse the envelope. Unparseable records are written to `s3a://bronze/_dlq/payments_cdc/` together with the raw bytes and the error.
+  2. **Append** all parsed events to the Iceberg table `bronze.payments_cdc` (ADR-003). This is the full history and the event log. It is **append-only**: no `UPDATE`, `MERGE` or row-level `DELETE`, ever. The only deletions allowed are retention drops of whole expired partitions (§6.6).
+  3. Deduplicate within the micro-batch, keeping the event with the highest `source.lsn` per `payment_id`.
+  4. Run `MERGE INTO silver.payments` with these clauses:
+     - `WHEN MATCHED AND src.lsn > tgt._source_lsn AND src.op = 'd'` → set `_is_deleted = true`
+     - `WHEN MATCHED AND src.lsn > tgt._source_lsn` → update
+     - `WHEN NOT MATCHED AND src.op <> 'd'` → insert
+  5. Run the DQ rules for payments. Failing rows go to `silver.quarantine_payments` instead of `silver.payments`.
+
+**Why this is correct under duplicates and reordering.** Ordering is decided by the **source log sequence number (LSN)**, not by arrival time (ADR-007). An event that is duplicated or arrives late, with an LSN ≤ the stored `_source_lsn`, does not change anything. Replaying a micro-batch after a crash re-applies the same `MERGE`, which is idempotent.
+
+**Exactly-once Bronze append (Iceberg).** Inside `foreachBatch`, the Bronze append is written with the Iceberg snapshot properties `edl.stream-query = <query name>` and `edl.stream-epoch = <batchId>`. Before appending, the job checks whether a snapshot of the table already carries that `(query, epoch)` pair. If it does, the append is skipped.
+
+The order inside each micro-batch is: **Bronze append, then Silver `MERGE`**. If the job crashes between the two, the replay skips the Bronze append (already committed) and re-applies the idempotent `MERGE`. The Spark checkpoint advances only after both steps succeed.
+
+**Outbox CDC: policy domain events (from M4; ADR-020)**
+
+- Second connector `policy-outbox` on `policy_db`, capturing **only** `public.outbox`, with Debezium's **Outbox Event Router** transform.
+- Routing:
+  - `aggregate_type = Policy` → topic `nexus.policy.events`
+  - Message key = `aggregate_id`
+  - Message value = `payload`
+  - Headers = `event_id`, `event_type`, `event_version`
+- Streaming job `stream_policy_events`:
+  - Appends to the Iceberg table `bronze.policy_events`: append-only, with the same exactly-once epoch rule as payments.
+  - Deduplicates by `event_id`. The outbox gives at-least-once delivery, so duplicates are possible.
+  - Appends to `silver.policy_events`, a fact table of business events.
+- The policy table itself stays on batch ingestion (§3.3). The two pipelines capture different things: **table state** (batch) and **business events** (outbox).
+
+| | `payments` (table CDC) | `policy` events (outbox) |
+|---|---|---|
+| Event shape | Row `before` / `after` images | Business event, e.g. `PolicyLapsed {policyId, oldStatus, newStatus, effectiveDate}` |
+| Coupled to the database schema | Yes: a column rename breaks consumers | No: the payload is a versioned contract the service owns |
+| Needs application changes | No | Yes (the service writes outbox rows) |
+| Best for | Replicating state | Analytics on business events, integration between systems |
+
+An ADR comparing the two styles, written after M4 with real observations, is a deliverable.
+
+### 5.3 Event identity (shared across batch and CDC)
+
+Every Bronze record carries:
+
+```
+_record_id = sha256(source_system | entity | primary_key | source_version)
+source_version = source.lsn          (CDC)
+               = updated_at (µs)      (batch)
+               = event_id             (outbox events)
+```
+
+Equal `_record_id` means the same version of the same record, so it is safe to deduplicate. This is the rule that lets batch and streaming share Bronze without conflicts.
+
+### 5.4 NiFi proof of concept (Phase 2)
+
+Re-implement **claims ingestion** in NiFi (`QueryRecord`/`GetMongo` → `PutS3Object`) and land it in an isolated path `bronze_poc/nifi/claims/`. Compare it with the Python extractor on throughput, ease of change, failure behaviour, observability and testability. Record the outcome in an ADR. This covers the job requirement "POC on integration patterns".
+
+### 5.5 External file ingestion (from M2, ADR-017)
+
+This simulates a third party (a vendor or a data provider) delivering files, which is the third common ingestion pattern alongside database extraction and CDC.
+
+**Flow**
+1. Files arrive in the **landing zone** `s3a://landing/external/<dataset>/`. In dev they are dropped by `scripts/drop_external_file.py` or uploaded manually.
+2. The file ingestion job lists new files and identifies each one by the **SHA-256 of its content**. A file that was already ingested, even under a different name, is skipped. This makes re-delivery idempotent.
+3. It validates the file's format, header and column types against `contracts/external/<dataset>.yaml`.
+4. A **valid** file is landed in `s3a://bronze/external/<dataset>/ingest_date=…/batch_id=<file hash>/` with the standard metadata columns plus `_source_file` and `_file_checksum`. The original is then moved to `s3a://landing/_archive/<dataset>/`.
+5. An **invalid** file is moved to `s3a://landing/_rejected/<dataset>/` with a sidecar `.reason.json`, and an alert fires. It is never partially loaded.
+
+**Datasets**
+
+| Dataset | Content | Used in |
+|---|---|---|
+| `external.country_region` (first) | ISO 3166 country code → region and sub-region, from an open-data source (Kaggle or similar, licence checked) | Silver customers enrichment, giving `region` in `gold.customer_360` |
+| `external.market_benchmark` (optional) | The public insurance dataset used for calibration, aggregated to market averages | Comparing Nexus averages with the market in `gold.claims_analytics` |
+
+Reference data is small and changes rarely. Silver keeps the latest valid version of each reference table, and earlier versions remain in Bronze.
+
+---
+
+## 6. Data lake storage
+
+### 6.1 Buckets and layout
+
+**One bucket per layer** (ADR-024). Access control is granted per bucket, which every S3-compatible backend enforces the same way (ADR-002).
+
+```
+s3a://landing/                           external file drops (§5.5)
+└── external/<dataset>/                  incoming files; _archive/, _rejected/ alongside
+
+s3a://bronze/                            raw, replayable
+├── crm/customers/ingest_date=2026-12-11/batch_id=ab12…/part-*.parquet
+├── policy/policies/ingest_date=…/batch_id=…/
+├── policy/policy_events/                (Iceberg table bronze.policy_events: append-only)
+├── claims/claims/ingest_date=…/batch_id=…/
+├── payment/payments_cdc/                (Iceberg table bronze.payments_cdc: append-only)
+├── external/<dataset>/ingest_date=…/batch_id=<file hash>/
+├── _staging/<batch_id>/                 (transient; same bucket as the final path, so commit is an in-bucket copy)
+└── _dlq/payments_cdc/
+
+s3a://silver/                            Iceberg namespace silver.* (incl. quarantine tables)
+s3a://gold/                              Iceberg namespace gold.*
+
+s3a://platform/                          platform internals, not data products
+├── checkpoints/<stream>/                (Spark Structured Streaming)
+├── spark-events/                        (Spark event logs for the history server)
+└── warehouse/                           (Iceberg catalog default location; unused when namespaces set LOCATION)
+```
+
+Bucket names come from environment variables (`BUCKET_LANDING`, `BUCKET_BRONZE`, `BUCKET_SILVER`, `BUCKET_GOLD`, `BUCKET_PLATFORM`, §15.4.1) and are never hard-coded.
+
+**Access matrix** (R = read and list; W = write and delete; "–" = no access). Each component has its own key pair (§13):
+
+| Component | `landing` | `bronze` | `silver` | `gold` | `platform` |
+|---|---|---|---|---|---|
+| External file drop (`drop_external_file.py`, a simulated vendor) | W | – | – | – | – |
+| Batch extractors and file ingestion job | R/W (move to `_archive/`, `_rejected/`) | R/W (staging, commit, idempotent re-run) | – | – | – |
+| Spark batch transforms (Silver/Gold builds) | – | R | R/W | R/W | R/W (`spark-events/`) |
+| Spark streaming jobs | – | R/W (CDC tables, DLQ) | R/W (Silver upserts) | – | R/W (`checkpoints/`, `spark-events/`) |
+| Lake maintenance job (compaction, snapshot expiry, retention, staging clean-up) | R/W | R/W | R/W | R/W | R/W |
+| Trino | – | R (debugging CDC Bronze) | R | R | – |
+| `data-api-service` | – (reads only through Trino) | – | – | – | – |
+
+**Retention is enforced by platform jobs**, not by bucket lifecycle rules, because lifecycle features differ between MinIO and SeaweedFS (§6.6).
+
+Per-bucket capacity metrics also show storage use per layer, with no extra work (§12.1).
+
+### 6.2 Formats
+
+| Layer | Format | Why |
+|---|---|---|
+| Bronze (batch) | Plain Parquet, partitioned by `ingest_date`, sub-foldered by `batch_id` | Simple, replayable, and overwriting one batch is trivial |
+| Bronze (CDC and outbox events) | **Apache Iceberg, append-only** (`bronze.payments_cdc`, `bronze.policy_events`) | Atomic micro-batch commits; exactly-once through snapshot properties (§5.2); compaction of the many small files that streaming produces; schema evolution when the Debezium envelope or event payload changes; queryable from Trino for debugging |
+| Silver | Apache Iceberg | Needs `MERGE`, deletes, schema evolution and snapshots for rollback |
+| Gold | Apache Iceberg | Atomic publish, time travel for "what did the report say yesterday" |
+
+### 6.3 Bronze metadata columns (every Bronze record)
+
+| Column | Description |
+|---|---|
+| `_record_id` | Section 5.3 |
+| `_source_system` | `crm`, `policy`, `payment`, `claims`, `external` |
+| `_source_entity` | Table or collection name |
+| `_batch_id` | Batch ID, or streaming epoch ID |
+| `_ingested_at` | UTC time the record was landed |
+| `_source_version` | LSN or `updated_at` |
+| `_op` | `c`/`u`/`d`/`r` for CDC; `upsert` for batch; `event` for outbox events |
+| `_contract_version` | Data-contract version the extractor ran with |
+
+### 6.4 Partitioning (initial; revisited with benchmarks in M3)
+
+| Table | Partition spec | Rationale |
+|---|---|---|
+| Bronze (batch, plain Parquet) | `ingest_date` folders | Replay and retention are by ingestion day |
+| `bronze.payments_cdc`, `bronze.policy_events` (Iceberg) | `days(_ingested_at)` (hidden partitioning) | Replay windows and retention drops by day; a whole-partition drop is a metadata-only operation that keeps the table append-only |
+| `silver.customers` | none (or `bucket(8, customer_id)` at large scale) | Small dimension |
+| `silver.policies` | none | Small dimension |
+| `silver.payments` | `months(due_date)` | Most queries filter by billing period; `due_date` never changes |
+| `silver.claims` | `months(filed_at)` | Analysis is by filing period; immutable column |
+| `gold.*` | Per dataset (Section 7.4) | |
+
+> **Note.** project.md showed `year=/month=/day=` folders for Bronze. This spec uses a single `ingest_date=YYYY-MM-DD` partition, which is simpler to prune and to overwrite. See ADR-003.
+
+### 6.5 File sizing and maintenance
+- Target data file size: 128–256 MB in Silver and Gold.
+- A daily maintenance job runs the Iceberg procedures `rewrite_data_files` (compaction), `expire_snapshots` (keep 7 days) and `remove_orphan_files`, and cleans `s3a://bronze/_staging/` entries older than 24 h.
+- **CDC Bronze tables need compaction the most.** A 30 s trigger creates about 2,900 small commits a day per stream. Compaction of the previous day's partitions runs nightly. Compaction rewrites files but not rows, so the tables stay append-only in content. `expire_snapshots` on Bronze CDC tables keeps the snapshots that carry `edl.stream-epoch` for at least the Kafka retention period (7 days), so exactly-once checks keep working.
+
+### 6.6 Retention
+
+| Data | Retention |
+|---|---|
+| Bronze | 90 days in dev (configurable). It is the replay source, so longer is better if disk allows. Plain Parquet: delete expired `ingest_date` folders. Iceberg CDC tables: drop whole expired `days(_ingested_at)` partitions (the only deletion allowed). |
+| Kafka topics | 7 days |
+| Silver/Gold snapshots | 7 days |
+| Quarantine | Until resolved, plus 30 days |
+
+---
+
+## 7. Processing: Bronze → Silver → Gold
+
+### 7.1 Silver design rules
+- **Current-state tables**, one row per business key, carrying `_source_version`, `_is_deleted`, `_first_seen_at`, `_last_updated_at` and `_last_batch_id`.
+- Loaded with `MERGE` keyed on the primary key and guarded by `src._source_version > tgt._source_version`. This makes the load idempotent and safe to apply in any order.
+- **Standardization:**
+  - Trim strings.
+  - Lowercase emails.
+  - Normalize phone numbers to E.164 where possible; otherwise keep the original and flag it.
+  - Use upper-case enum codes.
+  - Cast types to the contract.
+- Claims are flattened. `status_history` becomes the child table `silver.claim_status_events`, and `closed_at` is derived from it. The original document is kept in `_raw_document`.
+- Records that fail any `error`-severity rule go to `silver.quarantine_<entity>`, **not** to the main table (Section 8).
+- Slowly changing history (SCD Type 2) is **not** in v1. Bronze keeps the full history, so it can be added later without loss (see Q6).
+
+### 7.2 Silver tables
+
+| Table | Grain | Source |
+|---|---|---|
+| `silver.customers` | 1 row per `customer_id` | `bronze/crm/customers` |
+| `silver.policies` | 1 row per `policy_id` | `bronze/policy/policies` |
+| `silver.payments` | 1 row per `payment_id` | Iceberg `bronze.payments_cdc` (from M4; batch Bronze before that) |
+| `silver.claims` | 1 row per `claim_id` | `bronze/claims/claims` |
+| `silver.claim_status_events` | 1 row per (`claim_id`, status change) | Flattened from claims |
+| `silver.policy_events` | 1 row per `event_id` (append-only fact) | Iceberg `bronze.policy_events` (outbox, M4) |
+| `silver.quarantine_<entity>` | 1 row per rejected record version | All of the above |
+
+### 7.3 Processing modes
+- **Incremental (default):** process only the Bronze batches committed since the last successful Silver run, tracked in `platform_meta.batch_runs`.
+- **Full rebuild:** a parameterized DAG run that rebuilds a Silver table from all Bronze data. This is used after a logic fix. It must produce the same result as incremental processing (tested in Section 14).
+
+### 7.4 Gold datasets
+
+Every Gold dataset has an owner, a grain, a refresh schedule, a definition in the data dictionary and a **dataset version**. A breaking change to a definition creates `gold.<name>_v2` alongside v1.
+
+| Dataset | Grain | Key columns | Refresh | Partition |
+|---|---|---|---|---|
+| `gold.customer_360` | 1 row per customer | `customer_id`, `full_name`, `email_masked`, `country_code`, `region`, `active_policy_count`, `total_annual_premium`, `lifetime_paid`, `outstanding_amount`, `overdue_amount`, `claim_count`, `total_claimed`, `last_payment_at`, `is_active_customer` | Daily | none |
+| `gold.monthly_revenue` | Month × `policy_type` | `revenue_month`, `policy_type`, `completed_payment_count`, `gross_revenue`, `refunds`, `net_revenue` | Daily (current month recomputed; closed months frozen after reconciliation) | none |
+| `gold.claims_analytics` | Month × `policy_type` × `claim_type` | `claim_count`, `total_claimed`, `total_approved`, `approval_rate`, `avg_processing_days`, `p50_processing_days`, `p90_processing_days`, `open_claims` | Daily | `filed_month` |
+| `gold.policy_performance` | Month × `policy_type` | `active_policies`, `new_policies`, `lapsed_policies`, `premium_written`, `claims_paid`, `loss_ratio` (= claims_paid / premium_earned). From M4, `new_policies` and `lapsed_policies` are counted from `silver.policy_events`, which captures *when* each transition happened rather than comparing daily snapshots | Daily | none |
+| `gold.payment_delinquency` | 1 row per overdue payment, as of a date | `as_of_date`, `customer_id`, `policy_id`, `payment_id`, `amount`, `days_overdue`, `aging_bucket` | Daily snapshot | `as_of_date` |
+
+Gold builds **join across source systems**: customers ↔ policies ↔ payments ↔ claims. This is where the integration value appears. Orphans (Section 8.3) are excluded from joined metrics and counted in a DQ metric, never silently dropped.
+
+**Publishing pattern:** Gold tables are written with `INSERT OVERWRITE` (or `MERGE`) in a single Iceberg commit, **after** the DQ gate passes. Readers therefore never see a half-built table. If the gate fails, the previous snapshot stays live.
+
+### 7.5 Performance work (Milestone 3 learning objectives, turned into deliverables)
+- Explain plans saved for each Gold job in `docs/performance/`.
+- Broadcast join for small dimensions (customers, policies) against payments.
+- Handle skew if the generator produces skewed customers (AQE skew join).
+- Tune shuffle partitions and use AQE.
+- **Benchmark report:** Pandas vs PySpark on 1M / 10M / 50M payments. Record wall time, peak memory, hardware and configuration, and state where Pandas wins.
+
+### 7.6 Data API service (Spring Boot, M6; ADR-022)
+
+`data-api-service` makes Gold data usable by **applications**, not only by analysts writing SQL.
+
+| Endpoint | Returns | Backed by |
+|---|---|---|
+| `GET /v1/customers/{id}/360` | One customer's Customer 360 record | `gold.customer_360` |
+| `GET /v1/revenue/monthly?from=&to=&policyType=` | Monthly revenue series | `gold.monthly_revenue` |
+| `GET /v1/claims/analytics?month=&policyType=` | Claims KPIs | `gold.claims_analytics` |
+| `GET /v1/delinquency?asOf=&bucket=&page=` | Overdue payments, paged | `gold.payment_delinquency` |
+| `GET /v1/datasets` | Catalogue of Gold datasets: description, owner, freshness, version | Iceberg catalog + `platform_meta` |
+| `GET /v1/platform/*` | Pipeline runs, DQ results, streaming lag, alerts (dashboard backend) | `platform_meta`, Airflow REST API, Prometheus HTTP API |
+
+**Design rules**
+- **Read-only.** It queries Trino over JDBC with a read-only Trino user restricted to Gold, plus `platform_meta`. It never writes to the lake.
+- **Every response carries data freshness** (`asOf`, the Gold snapshot ID and the last successful publish time), so callers know how current the data is.
+- **Security:**
+  - Spring Security with API keys mapped to roles.
+  - `analyst` sees masked PII, which is the Gold default.
+  - `support_agent` may see the unmasked email in `/360`, which is read from Silver through a separate, audited query.
+  - Every PII access is logged.
+- **Performance:**
+  - Responses are cached (Caffeine) with a TTL aligned to the Gold refresh schedule.
+  - The cache is invalidated when a new Gold snapshot is published.
+  - Target: `/360` p95 < 300 ms on a warm cache and < 2 s on a cold one (Trino), measured and reported.
+- **Failure:** if Trino is unavailable, the service returns cached data with a `Warning: stale` header where possible, or `503`. It never returns partial results.
+- **Contract:** an OpenAPI spec in `contracts/data-api/`.
+
+---
+
+## 8. Data quality
+
+### 8.1 Framework
+Rules are declared in YAML (`data-quality/rules/<entity>.yaml`) and run by a small PySpark rule engine in `processing/common/dq/` (ADR-009). Each rule has an `id`, `entity`, `expression` or check type, `severity` (`error` → quarantine, `warn` → flag and count) and `description`.
+
+Example:
+
+```yaml
+- id: CUS-002
+  entity: customers
+  check: regex
+  column: email
+  pattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+  allow_null: true
+  severity: error
+  description: Email must be a valid address after normalization
+```
+
+### 8.2 Initial rule catalog
+
+| ID | Entity | Rule | Severity |
+|---|---|---|---|
+| CUS-001 | customers | `customer_id`, `first_name`, `last_name`, `registration_date` not null | error |
+| CUS-002 | customers | Email valid format (after trim + lowercase), when present | error |
+| CUS-003 | customers | Age at `registration_date` between 18 and 110; `date_of_birth` not in the future | error |
+| CUS-004 | customers | `country_code` in the ISO 3166 list | warn |
+| CUS-005 | customers | Email unique among non-deleted customers | warn |
+| POL-001 | policies | `premium_amount > 0` | error |
+| POL-002 | policies | `end_date >= start_date` | error |
+| POL-003 | policies | `policy_type`, `status`, `billing_frequency` in the allowed enums | error |
+| POL-004 | policies | `customer_id` exists in `silver.customers` | warn (orphan rule, Section 8.3) |
+| PAY-001 | payments | `amount > 0` | error |
+| PAY-002 | payments | `currency = 'USD'` | error |
+| PAY-003 | payments | `payment_date` not null when `status = 'COMPLETED'` | error |
+| PAY-004 | payments | `policy_id` exists in `silver.policies` | warn (orphan rule) |
+| CLM-001 | claims | `claim_amount > 0` | error |
+| CLM-002 | claims | `approved_amount <= claim_amount`, when present | error |
+| CLM-003 | claims | `incident_date <= filed_at` | error |
+| CLM-004 | claims | `status_history` is a valid lifecycle sequence | warn |
+| EVT-001 | policy_events | `event_id` unique (duplicates dropped and counted, not quarantined) | warn |
+| EVT-002 | policy_events | `event_type` + `event_version` known to the contract; payload matches that version's schema | error |
+| EVT-003 | policy_events | Transition is valid for the policy state machine (`oldStatus → newStatus`) | warn |
+| EXT-001 | external files | Header and column types match the dataset contract (whole file rejected otherwise) | error |
+| EXT-002 | country_region | `country_code` unique and in ISO 3166 | error |
+| ALL-001 | all | Record conforms to the contract types (castable) | error |
+
+### 8.3 Cross-system orphans
+Because the sources are independent and arrive at different times, a policy can legitimately reach the lake before its customer. Orphan rules are therefore `warn` and work as follows:
+1. Load the record into Silver with `_dq_orphan = true`.
+2. Re-check flagged records on every run.
+3. If a record is still orphaned after **24 h**, raise it to the DQ report and an alert. It is never deleted.
+
+### 8.4 Quarantine record format
+
+| Column | Description |
+|---|---|
+| `_record_id`, `_batch_id`, `_source_system`, `_source_entity` | Lineage |
+| `record` | The original record as JSON |
+| `failed_rules` | `ARRAY<STRING>` of rule IDs |
+| `failure_reasons` | `ARRAY<STRING>`, human-readable |
+| `quarantined_at` | Timestamp |
+| `resolution_status` | `OPEN`, `FIXED_AT_SOURCE`, `ACCEPTED`, `IGNORED` |
+
+If a corrected version of the record arrives from the source later, with a higher `_source_version`, it passes DQ, enters Silver, and the quarantine row is marked `FIXED_AT_SOURCE`.
+
+### 8.5 DQ gate (circuit breaker)
+For each batch and entity: if the `error`-severity rejection rate is **> 5%** (configurable), the run **fails before Gold publishes** and an alert fires. This prevents a broken source from publishing misleading business numbers.
+
+### 8.6 DQ outputs
+- `platform_meta.dq_results`: one row per (run, rule) with pass and fail counts.
+- Prometheus metrics (Section 12).
+- A Grafana "Data Quality" dashboard showing valid %, duplicate %, missing required %, rejected count and the top failing rules. This matches the dashboard example in project.md.
+
+---
+
+## 9. Orchestration
+
+### 9.1 DAGs
+
+| DAG | Schedule | Tasks |
+|---|---|---|
+| `ingest_crm_customers` | Hourly | extract → land Bronze → register batch |
+| `ingest_policy_policies` | Hourly | same |
+| `ingest_claims` | Hourly | same (M1: directly from MongoDB; from M2: through the Claims API with paging, rate-limit handling and resumable cursor) |
+| `ingest_payments_batch` | Hourly (**M1–M3 only**, disabled at M4) | same |
+| `ingest_external_files` | Every 15 min (sensor on the landing zone) | detect new files → checksum dedupe → validate → land in Bronze → archive or reject |
+| `build_silver` | Triggered by Bronze assets (data-aware scheduling) | per entity: transform → DQ → merge → quarantine |
+| `publish_gold` | Daily 02:00 UTC | wait for Silver freshness → build Gold → DQ gate → publish → reconciliation checks |
+| `lake_maintenance` | Daily 04:00 UTC | compaction, expire snapshots, orphan files, clean staging |
+| `streaming_healthcheck` | Every 5 min | for both streams (`stream_payments_cdc`, `stream_policy_events`): check the last progress time, connector status and consumer lag; alert or restart |
+| `backfill_entity` | Manual, parameterized | re-ingest or rebuild for a given entity and time window |
+
+### 9.2 Dependencies
+- Gold never runs on stale Silver. `publish_gold` checks that every input's `_last_updated_at` is within its freshness SLA. If not, it fails loudly instead of publishing partial numbers.
+- Failure of an upstream extraction blocks only its downstream tasks, not unrelated entities.
+
+### 9.3 Retry and timeout policy
+
+| Task type | Retries | Backoff | Timeout |
+|---|---|---|---|
+| Source extraction | 3 | Exponential, starting at 1 min | 30 min |
+| Spark batch job | 1 | 5 min | 60 min |
+| DQ gate | 0 (a failure is a signal, not a transient error) | — | 10 min |
+| Publish | 2 | 1 min | 15 min |
+
+Every DAG has a duration expectation. Exceeding 2× its median duration raises a "slow pipeline" alert.
+
+### 9.4 Backfill and recovery
+- A backfill is a normal run with an explicit window. It is safe because of deterministic `batch_id`s and `MERGE` semantics.
+- Recovery procedures are documented as runbooks in `docs/runbooks/` (Section 10.2).
+
+---
+
+## 10. Reliability, idempotency and failure handling
+
+### 10.1 Idempotency guarantees
+
+| Stage | Mechanism |
+|---|---|
+| Batch → Bronze | Deterministic `batch_id`; staging, then commit; the watermark moves only after commit |
+| CDC → Bronze | Spark checkpoint plus an Iceberg append tagged with the `edl.stream-epoch` snapshot property; epochs already committed are skipped (§5.2) |
+| Bronze → Silver | `MERGE` guarded by `_source_version` |
+| Silver → Gold | Full recompute of affected partitions, `INSERT OVERWRITE` in one Iceberg commit |
+
+**Acceptance test:** running any pipeline twice over the same window leaves row counts and a content checksum (sum of hashes of all rows) unchanged in Silver and Gold.
+
+### 10.2 Failure scenarios
+
+| # | Scenario | Detection | Expected behaviour | Recovery | Runbook |
+|---|---|---|---|---|---|
+| F1 | Source DB unavailable | Extraction connection error | Retries with backoff; the task fails after the retries; the watermark is unchanged | Automatic on the next run; no data loss | `rb-source-down.md` |
+| F2 | Kafka broker down | Connect task errors; streaming query stalls | Debezium pauses; **the Postgres replication slot retains WAL** | Restart the broker; the connector resumes from its stored offsets | `rb-kafka-down.md` |
+| F3 | Debezium connector down for a long time | Replication slot lag metric | WAL grows on the payment DB (risk of disk exhaustion) | Alert at > 1 GB retained WAL; restart the connector; last resort is to drop the slot and re-snapshot | `rb-replication-slot.md` |
+| F4 | Spark streaming job crash | Health-check DAG; no progress for > 5 min | No data loss; Kafka keeps the events | Restart; resumes from the checkpoint; idempotent `MERGE` | `rb-streaming-restart.md` |
+| F5 | Spark batch job crash mid-write | Task failure | Iceberg commit never happens, so readers see the previous snapshot | Airflow retry | `rb-batch-failure.md` |
+| F6 | Duplicate messages | — | Removed by `_record_id` and the version guard | None needed | — |
+| F7 | Malformed CDC event | Parse failure | Sent to the DLQ; the stream continues | Inspect the DLQ; fix; replay with `replay_dlq` | `rb-dlq.md` |
+| F8 | Schema change at the source | Contract-drift check (Section 11) | Additive: auto-landed in Bronze, alert. Breaking: that entity's Silver load halts | Update the contract, then backfill | `rb-schema-change.md` |
+| F9 | Storage near capacity | Disk usage metric | Alert at 80%; ingestion fails safely at 95% | Run maintenance; shorten retention | `rb-storage.md` |
+| F10 | Bad transformation logic deployed | Reconciliation or DQ failure | Gold gate blocks the publish | Roll back the code; Iceberg rollback to the previous snapshot; rebuild from Bronze | `rb-rollback.md` |
+| F11 | Claims API slow or rate-limiting (`429`, latency) | Extractor metrics: retries, wait time | Extractor honours `Retry-After`, backs off and resumes from the stored cursor; the batch is slower but complete | Automatic; alert only if the batch misses its SLA | `rb-source-api.md` |
+| F12 | `policy-service` crashes right after committing a policy change | — | The outbox row was committed in the same transaction, so Debezium still publishes the event: nothing is lost. A rolled-back transaction produces no event. | Automatic | `rb-outbox.md` |
+| F13 | Trino unavailable while the Data API is serving | Data API health and error metrics | Serves cached data marked stale, or `503`; never partial results | Restart Trino; the cache refreshes on the next request | `rb-data-api.md` |
+
+Each scenario gets an **automated or scripted chaos test** in M6 (for example `docker stop kafka`, a mid-batch kill, or the services' `chaos` profile for F1 and F11), and its outcome is documented.
+
+---
+
+## 11. Schema evolution
+
+| Change at source | Bronze | Silver | Alert |
+|---|---|---|---|
+| New optional column or field | Landed automatically (Parquet per-file schema; raw JSON for Mongo) | Ignored until the contract maps it; then Iceberg `ADD COLUMN` and a backfill from Bronze | Info: "unmapped field detected" |
+| Column removed | Landed (column absent) | Load **halts** for that entity if the column is required; continues if optional | Critical |
+| Type widened (e.g. INT → BIGINT) | Landed | Iceberg supports type promotion; contract bump | Warning |
+| Type changed incompatibly / renamed | Landed | Load **halts** for that entity | Critical |
+| New API version (e.g. `customer-service` `/v2`, strict email validation, renamed field) | Extractor keeps using v1 until its contract is upgraded; v1 stays available for a documented deprecation period | Contract bump, then migrate the extractor to v2 | Info: "deprecated API version in use" |
+| New outbox event version (`event_version` 2) | Landed (payload stored as-is) | Consumers handle every version listed in the contract; unknown versions fail `EVT-002` and are quarantined | Warning |
+
+Flyway migrations in the services are the **origin** of source schema changes. A migration that changes a column the lake reads must be accompanied by a contract update in the same pull request. A CI check compares the Flyway schema with `contracts/` and fails on a mismatch.
+
+Contracts (`contracts/*.yaml`) carry a semantic version. Every Bronze record stores `_contract_version`. A drift check compares each batch's actual schema with the contract before the Silver load.
+
+---
+
+## 12. Observability
+
+### 12.1 Metrics
+
+| Metric (Prometheus) | Type | Labels | Source |
+|---|---|---|---|
+| `edl_ingest_records_total` | counter | source, entity | Extractors (via Pushgateway) |
+| `edl_ingest_bytes_total` | counter | source, entity | Extractors |
+| `edl_batch_duration_seconds` | histogram | pipeline, stage | Extractors, Spark jobs |
+| `edl_pipeline_last_success_timestamp` | gauge | pipeline | All pipelines; used for freshness alerts |
+| `edl_dq_records_total` | counter | entity, rule_id, outcome | DQ engine |
+| `edl_quarantine_open` | gauge | entity | DQ engine |
+| `edl_stream_event_latency_seconds` | histogram | stream | Streaming job: `ingested_at − source ts_ms` |
+| `kafka_consumergroup_lag` | gauge | topic, group | kafka-exporter |
+| `pg_replication_slots_*` | gauge | slot | postgres_exporter |
+| Spark executor / task failures | — | — | Spark PrometheusServlet |
+| Airflow DAG and task metrics | — | — | Airflow StatsD → statsd-exporter |
+| Object storage capacity | gauge | bucket | Storage metrics endpoint |
+| `http_server_requests_seconds` | histogram | service, uri, status | Spring Boot services (Micrometer) |
+| `hikaricp_connections_*`, `jvm_memory_*`, `jvm_gc_*` | gauge | service | Spring Boot services |
+| `edl_outbox_events_total` | counter | event_type | `policy-service` |
+| `edl_api_extract_retries_total` | counter | source, reason (`429`, `5xx`, timeout) | Claims extractor |
+| `edl_data_api_cache_hit_ratio` | gauge | endpoint | `data-api-service` |
+
+### 12.2 Alerts (Alertmanager)
+
+| Alert | Condition | Severity |
+|---|---|---|
+| PipelineStale | `time() − edl_pipeline_last_success_timestamp > 2 × schedule` | critical |
+| ConsumerLagHigh | `kafka_consumergroup_lag > 10000` for 5 min | warning |
+| StreamingStalled | No streaming progress for 5 min | critical |
+| ReplicationSlotWALHigh | Retained WAL > 1 GB | critical |
+| DQErrorRateHigh | Error-severity rejection rate > 5% for a batch | critical |
+| OrphansAging | Orphans older than 24 h > 0 | warning |
+| PipelineSlow | Duration > 2 × 7-day median | warning |
+| StorageHigh | Usage > 80% | warning |
+| SourceServiceDown | A business service's Actuator readiness is down for 2 min | critical |
+| ServiceErrorRateHigh | 5xx rate > 5% for 5 min | warning |
+| DataApiLatencyHigh | `/v1/customers/{id}/360` p95 > 2 s for 10 min | warning |
+| JvmMemoryHigh | Heap usage > 90% for 10 min | warning |
+
+Alert delivery in dev: Grafana / Alertmanager UI plus a webhook (a Discord, Slack or Telegram channel, see Q8).
+
+### 12.3 Logging
+Structured JSON logs carrying `pipeline`, `batch_id`, `entity` and `run_id` on every line, so a batch can be traced end to end.
+
+### 12.4 Grafana dashboards
+1. Platform overview
+2. Ingestion
+3. Streaming / CDC
+4. Data quality
+5. Spark jobs
+6. Infrastructure
+7. Applications (Spring Boot services: traffic, latency, errors, JVM)
+
+### 12.5 Management dashboard (deferred; about 10% of effort)
+An engineer-facing web UI that reads **only real data** from Prometheus, `platform_meta`, the Iceberg catalog and the Airflow REST API, with these pages:
+- Overview
+- Pipelines
+- Data Lake Explorer
+- Data Quality
+- Streaming
+- Query
+
+**Backend:** `data-api-service` (§7.6, `/v1/platform/*` and `/v1/datasets`). It is built in M6 regardless, so the dashboard needs no separate backend.
+
+**Frontend:** a thin React app, built after M6 only if time allows. Until then, Grafana covers the need.
+
+---
+
+## 13. Security
+
+| Concern | Control |
+|---|---|
+| Secrets | `.env` (git-ignored) plus a committed `.env.example`; no secrets in code, DAGs or compose files. Azure phase: Key Vault and Managed Identity. |
+| Source DB access | Each service connects with its **own application user** (DML on its own schema only; schema changes only via Flyway). The data platform uses a **separate read-only extraction user** per source DB. The Debezium user has `REPLICATION` plus `SELECT` on `payments` (payment DB) and `outbox` (policy DB) only. |
+| Service APIs | Write endpoints require a `simulator` API key; the Claims extraction API requires a separate `extractor` key with read-only scope. Admin and chaos endpoints are enabled only under the `chaos` profile and require an `admin` key. |
+| Data API | Spring Security API keys → roles (`analyst`, `support_agent`, `platform`); PII access is role-gated and audit-logged (§7.6); Trino user restricted to Gold (plus a separate audited path for the unmasked email). |
+| Object storage | One bucket per layer, with **bucket-scoped** permissions per component, following the access matrix in §6.1 (ADR-024). The matrix is defined once in `infrastructure/storage/access-matrix.yaml` and generated into each backend's policy format. Conformance item 8 (§15.4.1) tests every cell on both backends. |
+| Public datasets | Licence and PII checked before first use and recorded in `docs/data-sources.md` with attribution. Raw downloads live in git-ignored `data/external/`. The Kaggle API token comes from the environment or `~/.kaggle/kaggle.json` and is never committed. |
+| PII | Data is synthetic only. Silver keeps PII columns (`email`, `phone`, `date_of_birth`, `address_line`). Gold exposes only masked or derived values, such as `email_masked` and `age_band`. Access to Silver PII is restricted to the Spark role in Trino. |
+| Network | All services on an internal Docker network; only UIs are exposed, on localhost. |
+| Supply chain | Container images pinned by version and recorded in `infrastructure/VERSIONS.md`; Dependabot or Renovate in CI (this covers the "updates and patches" requirement). |
+
+---
+
+## 14. Testing strategy
+
+| Level | Scope | Tools | Runs in |
+|---|---|---|---|
+| Unit | Pure functions: normalization, `_record_id`, watermark window math, DQ rule evaluation, Gold metric formulas | `pytest`, local `SparkSession` fixture, `chispa` for DataFrame equality | Every push (CI) |
+| Unit (Java) | Service business rules: state machines, validation, outbox event creation, Data API masking and role checks | JUnit 5, Spring Boot slice tests | Every push (CI) |
+| Contract | Generator output and extractor output conform to `contracts/*.yaml`. The Python Claims extractor is tested against the committed OpenAPI spec (consumer contract). Flyway schema matches `contracts/` (§11). | `pytest` + schema validation; OpenAPI validator | Every push |
+| Service integration | Services against real PostgreSQL and MongoDB; the outbox row and the policy change commit or roll back together | Testcontainers (Java) | Pull requests |
+| Integration | Extractor ↔ real Postgres, Mongo and object storage; Debezium → Kafka → streaming job → Silver | `testcontainers` or a compose test profile | Pull requests / nightly |
+| End-to-end | Seed → ingest → Silver → Gold, then **reconcile Gold against an oracle query run directly on the sources** (e.g. monthly revenue to the cent) | `pytest` + compose | Nightly / before milestone sign-off |
+| Data / DQ | DQ results match the generator's defect manifest (Section 4.6) | `pytest` | E2E suite |
+| Generator realism | Generated data matches its profile within tolerance (§4.6.7); calibration is reproducible (same input file + mapping → same profile) | `pytest` | Every push (small sample) |
+| File ingestion | Same file dropped twice → ingested once; malformed file → rejected with a reason, nothing landed | `pytest` + object storage | Pull requests |
+| Idempotency | Run twice, compare counts and checksums | `pytest` | E2E suite |
+| Chaos | Scenarios F1–F13 | Scripts in `tests/chaos/` plus the services' `chaos` profile | Manually per milestone, results documented |
+| Performance | Benchmarks (Section 7.5) | Scripts in `benchmarks/` | Manually; reports committed |
+
+**Coverage target:** ≥ 80% line coverage for `ingestion/` and `processing/common/`, and ≥ 70% for the services' domain and service layers (JaCoCo). Coverage of Spark job wiring is less important than coverage of the transformation functions.
+
+**CI (GitHub Actions):** two jobs that run in parallel.
+- **Python:** `ruff` lint and format, `mypy` (lenient), unit and contract tests.
+- **Java:** `actions/setup-java` (Temurin 21, Maven cache). On every push: `./mvnw -B -ntp test`. On pull requests: `./mvnw -B -ntp verify`, which adds Testcontainers integration tests, the JaCoCo coverage check, OpenAPI export and diff against `contracts/`, and the Docker image build.
+
+Both jobs run on every push. Python integration tests and the object-store conformance suite (§15.4.1, against MinIO) run on pull requests.
+
+---
+
+## 15. Environment, resources and repository
+
+### 15.1 Local environment
+- Windows 11 + Docker Desktop on WSL2. **Set a WSL memory limit** in `%UserProfile%\.wslconfig` (e.g. `memory=11GB`, `processors=6`) so the host stays usable on 16 GB.
+- Add `.gitattributes` forcing **LF** line endings for `*.sh`, `*.py`, `Dockerfile` and `mvnw`, and **CRLF** for `mvnw.cmd`. CRLF breaks scripts mounted into Linux containers and the Maven Wrapper in CI.
+- Python 3.11 or 3.12 (whichever the chosen Spark version supports), managed with `uv`.
+- **JDK 21** (Eclipse Temurin) on the host for IDE work and local builds. **Maven** runs through the Maven Wrapper (`./mvnw` in Git Bash, `mvnw.cmd` in PowerShell), so no global Maven install is needed and everyone uses the same Maven version. Service images are built with layered JARs on a Java 21 JRE base image (§15.4.4).
+- Versions of Spark, Kafka (KRaft mode, no ZooKeeper), Debezium, Airflow, Iceberg and Trino are **pinned at the start of each milestone**, after checking compatibility (for example, that the Iceberg Spark runtime supports the chosen Spark version). They are recorded in `infrastructure/VERSIONS.md`.
+
+### 15.2 Docker Compose profiles and memory budget
+
+Not everything runs at once. Services are grouped into compose profiles.
+
+| Profile | Services | Approx. RAM (to be measured in M1) |
+|---|---|---|
+| `sources` | 3 × Postgres, MongoDB, generator | ~1.0 GB |
+| `apps` | `customer-service`, `policy-service`, `payment-service`, `claims-service` (≤ 350 MB each) | ~1.4 GB |
+| `lake` | Object storage, `platform_meta` Postgres | ~0.5 GB |
+| `spark` | Spark master + 1 worker (2 cores, 2–3 GB) | ~3.0 GB |
+| `catalog` | Hive Metastore (+ its Postgres DB) | ~0.8 GB |
+| `query` | Trino (single node), `data-api-service` | ~1.9–2.4 GB |
+| `streaming` | Kafka (KRaft, 1 broker), Kafka Connect + Debezium | ~2.0 GB |
+| `orchestration` | Airflow (LocalExecutor) + metadata DB | ~2.0 GB |
+| `monitoring` | Prometheus, Grafana, Alertmanager, exporters | ~0.7 GB |
+
+Typical working sets:
+- M1: `sources` + `apps` + `lake` ≈ 2.9 GB
+- M4 demo: `sources` + `apps` + `lake` + `spark` + `catalog` + `streaming` ≈ 8.7 GB
+- Large benchmarks: stop `apps` (the legacy-import seed doesn't need the services), which frees ~1.4 GB for Spark.
+- Full stack: ≈ 13.6 GB. This **does not fit** under an 11 GB WSL limit. Run `query`/`orchestration` or `monitoring` as needed, or use a cloud VM for full demos and large benchmarks.
+
+### 15.3 Repository structure
+
+The project.md layout, adjusted. Directories are created only when their milestone starts.
+
+```
+enterprise-data-lake/
+├── contracts/                 # data contracts (YAML, versioned), incl. contracts/external/
+├── generator/                 # data generator / simulator
+│   ├── profiles/              # statistical profiles (default.yaml + calibrated, committed)
+│   └── calibration/           # public-column → profile-parameter mappings
+├── data/external/             # raw public downloads (GIT-IGNORED)
+├── services/                  # Spring Boot (Java 21) Maven multi-module build
+│   ├── pom.xml                # parent + aggregator (packaging=pom)
+│   ├── mvnw, mvnw.cmd, .mvn/  # Maven Wrapper
+│   ├── common/                # shared: errors, API-key security, chaos profile, logging
+│   ├── customer-service/
+│   ├── policy-service/        # incl. outbox
+│   ├── payment-service/
+│   ├── claims-service/        # incl. extraction API
+│   └── data-api-service/
+├── ingestion/
+│   ├── batch/                 # Python extractors
+│   ├── debezium/              # connector configs
+│   └── nifi/                  # Phase 2 POC flows
+├── processing/
+│   ├── common/                # spark session, io, dq engine, utils
+│   ├── silver/
+│   ├── gold/
+│   └── streaming/
+├── data-quality/rules/
+├── orchestration/dags/
+├── serving/                   # trino catalogs, hive DDL, superset assets
+├── infrastructure/
+│   ├── compose/               # compose files per profile, incl. storage-minio.yml / storage-seaweedfs.yml
+│   ├── storage/
+│   │   ├── access-matrix.yaml      # single source of truth for bucket permissions (§6.1)
+│   │   └── {minio,seaweedfs}/      # the ONLY backend-specific config, generated from the matrix
+│   ├── docker/                # custom images (spark w/ iceberg + hadoop-aws jars, java-service template)
+│   ├── monitoring/            # prometheus, alert rules, grafana provisioning
+│   └── VERSIONS.md
+├── tests/{unit,contract,integration,e2e,chaos}/
+├── benchmarks/
+├── docs/{architecture,data-dictionary,runbooks,decisions,performance}/
+├── scripts/
+├── .env.example
+├── docker-compose.yml         # includes the profile files
+├── pyproject.toml
+└── README.md
+```
+
+Changes from project.md:
+- `storage/bronze|silver|gold` is dropped, because data lives in object storage, not the repo.
+- `contracts/`, `generator/`, `data/external/` and `benchmarks/` are added.
+- `docs/data-sources.md` records every public dataset's origin, licence and use.
+- `services/` is added. It is the only Java code; everything under `ingestion/`, `processing/`, `generator/` and `orchestration/` stays Python.
+
+### 15.4 Configuration plans
+
+These are the plans that Milestone 1 (storage, Maven) and Milestones 2 to 4 (Spark, Iceberg, Trino) implement. Exact versions are pinned in `infrastructure/VERSIONS.md` at the start of each milestone.
+
+#### 15.4.1 Object storage: MinIO default, SeaweedFS fallback (ADR-002)
+
+**One configuration for every component.** These values live in `.env`, with `.env.example` committed. Switching backends changes **no** application configuration.
+
+| Variable | Value (both backends) | Notes |
+|---|---|---|
+| `STORAGE_BACKEND` | `minio` or `seaweedfs` | Chooses which compose file the `lake` profile includes |
+| `S3_ENDPOINT` | `http://object-store:9000` | Both backends get the network alias `object-store` and listen on 9000 (SeaweedFS is started with `-s3.port=9000`) |
+| `S3_REGION` | `us-east-1` | Placeholder; the SDKs require one |
+| `S3_PATH_STYLE_ACCESS` | `true` | No virtual-host DNS locally |
+| `BUCKET_LANDING`, `BUCKET_BRONZE`, `BUCKET_SILVER`, `BUCKET_GOLD`, `BUCKET_PLATFORM` | `landing`, `bronze`, `silver`, `gold`, `platform` | One bucket per layer (ADR-024, §6.1). Code reads the names from these variables. |
+| `S3_ACCESS_KEY_<COMPONENT>` / `S3_SECRET_KEY_<COMPONENT>` | One key pair per component (§13) | Never committed |
+
+**Compose files:**
+- `infrastructure/compose/storage-minio.yml`: MinIO pinned by **tag and image digest**.
+- `infrastructure/compose/storage-seaweedfs.yml`: `weed server -s3`, a single node.
+
+**Bootstrap:**
+- `scripts/init_object_store.py` creates the five buckets **through the S3 API (boto3)**, so it is portable across both backends. Running it again is harmless.
+- Users, keys and access policies are backend-specific. They live only in `infrastructure/storage/<backend>/`: MinIO `mc admin` scripts with bucket-scoped policies, or the SeaweedFS `s3.json` identities file with bucket-scoped actions. **Both are generated from one source of truth**, `infrastructure/storage/access-matrix.yaml`, which is the §6.1 matrix. The two backends therefore cannot drift apart.
+
+**The "S3 API only" rule:**
+
+| Component | How it addresses storage |
+|---|---|
+| Spark, Hadoop, Iceberg, Hive Metastore, Trino | `s3a://` URIs (table locations, checkpoints, Bronze paths) |
+| Python (pyarrow, boto3) and any Java S3 access | An S3 SDK configured from the same variables. Python libraries address objects as bucket and key (pyarrow uses `s3://bucket/key`), because `s3a://` is a Hadoop-only scheme. It is the same S3 API and the same objects. |
+| **Forbidden in application code** | The MinIO SDK, `mc`, the SeaweedFS filer API, and backend-only features (bucket notifications, MinIO admin API). A CI check fails if `minio` or `seaweed` is imported outside `infrastructure/` and `scripts/init_*`. |
+
+**Conformance suite** (`tests/integration/object_store/`) proves that both backends behave the same for everything the platform uses:
+1. Create a bucket. Put, get and overwrite objects. Ranged `GET`.
+2. Multipart upload (≥ 2 parts × 8 MB).
+3. List with a prefix and pagination (> 1,000 keys). Copy and delete; these are used by the staging → commit step in §5.1.
+4. Spark writes and reads Parquet over `s3a://`.
+5. Iceberg create, append, `MERGE`, snapshot expiry and compaction.
+6. Spark Structured Streaming checkpoint write and recovery.
+7. Trino reads an Iceberg table written by Spark (from M3).
+8. Per-component access: for every cell of the §6.1 access matrix, allowed operations succeed and denied ones fail with `403`. For example, the extractor key cannot write to `silver`, and the Trino key cannot write anywhere.
+
+It runs against **MinIO on every pull request**, and against **SeaweedFS once in M1 and then weekly** (manual or scheduled CI), so the fallback is known to work before it is needed.
+
+**When to fall back to SeaweedFS.** Any one of these triggers the switch:
+1. The pinned MinIO image can no longer be pulled, or no maintained build exists for a needed fix.
+2. A high or critical CVE in the MinIO image has no patched image within 30 days.
+3. The conformance suite fails on MinIO for a capability the platform needs.
+
+The procedure is in runbook `rb-storage-backend-switch.md`:
+1. Set `STORAGE_BACKEND=seaweedfs`.
+2. Run `init_object_store.py` and the backend's user and policy script.
+3. Run the conformance suite.
+4. Restore data, either by replaying from the sources and Kafka or by an S3-to-S3 copy (e.g. `rclone sync`).
+5. Run the E2E suite.
+
+#### 15.4.2 Spark, Iceberg and Trino storage configuration
+
+```properties
+# spark-defaults.conf (values injected from env)
+spark.hadoop.fs.s3a.endpoint                    ${S3_ENDPOINT}
+spark.hadoop.fs.s3a.path.style.access           true
+spark.hadoop.fs.s3a.connection.ssl.enabled      false
+spark.hadoop.fs.s3a.aws.credentials.provider    org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider
+# fs.s3a.access.key / secret.key: per job, from that job's component credentials
+
+spark.sql.extensions                            org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions
+spark.sql.catalog.lake                          org.apache.iceberg.spark.SparkCatalog
+spark.sql.catalog.lake.type                     hive
+spark.sql.catalog.lake.uri                      thrift://hive-metastore:9083
+spark.sql.catalog.lake.warehouse                s3a://platform/warehouse/
+spark.sql.catalog.lake.io-impl                  org.apache.iceberg.hadoop.HadoopFileIO
+spark.sql.defaultCatalog                        lake
+```
+
+**Namespaces**, each created with an explicit `LOCATION` in its own bucket (ADR-024). The catalog's `warehouse` is only a fallback.
+
+| Namespace | Location | Holds |
+|---|---|---|
+| `bronze` | `s3a://bronze/` | **Only** the Iceberg CDC tables, created with explicit table locations under their source-system prefix (`s3a://bronze/payment/payments_cdc/`, `s3a://bronze/policy/policy_events/`). Batch Bronze stays plain Parquet, read by path. |
+| `silver` | `s3a://silver/` | Silver tables and quarantine tables |
+| `gold` | `s3a://gold/` | Gold tables |
+
+**Credentials per bucket.** A Spark job that touches several buckets uses one component key pair (§6.1 matrix). The S3A per-bucket options (`fs.s3a.bucket.<name>.*`) are available if a bucket ever needs different settings, but they are not used by default.
+
+**FileIO choice.** `HadoopFileIO` over S3A means Spark, Iceberg and plain-Parquet access share **one** storage configuration. Iceberg's native `S3FileIO` is evaluated in the M3 performance work; switching to it would be recorded in a new ADR.
+
+**Spark image** (`infrastructure/docker/spark/`):
+- `hadoop-aws` matching Spark's bundled Hadoop version, plus its AWS SDK bundle.
+- `iceberg-spark-runtime-<spark>_<scala>`.
+- All versions pinned and compatibility-checked together.
+
+**Trino** (`serving/trino/catalog/lake.properties`):
+- Iceberg connector against the same Hive Metastore.
+- Native S3 file system with the same endpoint, path-style access and region.
+- Read-only credentials.
+- That Trino reads `s3a://` table locations is verified by item 7 of the conformance suite.
+
+#### 15.4.3 Maven build (ADR-023)
+
+**Parent `services/pom.xml`** (packaging `pom`; parent and aggregator):
+
+| Section | Content |
+|---|---|
+| `<parent>` | `org.springframework.boot:spring-boot-starter-parent`, pinned. It supplies dependency and plugin management. |
+| `<properties>` | `java.version=21`, `maven.compiler.release=21`, `project.build.sourceEncoding=UTF-8`; versions for springdoc and Testcontainers |
+| `<modules>` | `common`, `customer-service`, `policy-service`, `payment-service`, `claims-service`, `data-api-service` |
+| `<dependencyManagement>` | Testcontainers BOM, springdoc, the internal `common` artifact |
+| Build plugins (all modules) | **maven-enforcer-plugin**: requires Java 21 and Maven ≥ 3.9, plus dependency convergence. **maven-surefire-plugin**: unit tests (`*Test`). **maven-failsafe-plugin**: integration tests (`*IT`, Testcontainers) in `verify`. **jacoco-maven-plugin**: report, plus a `check` of ≥ 70% line coverage on domain and service packages (§14). |
+| Plugin management | **spring-boot-maven-plugin** (repackage, layered JAR), activated only in service modules, not in `common` |
+
+**Module `pom.xml`** files inherit from the parent. Typical dependencies:
+
+| Module | Dependencies |
+|---|---|
+| All services | `common`; `spring-boot-starter-web`, `-validation`, `-actuator`, `-security`; `micrometer-registry-prometheus`; `springdoc-openapi-starter-webmvc-ui`; test: `spring-boot-starter-test`, `testcontainers` (`junit-jupiter`) |
+| `customer-`, `policy-`, `payment-service` | `spring-boot-starter-data-jpa`, `postgresql`, `flyway-core` + `flyway-database-postgresql`; test: Testcontainers `postgresql` |
+| `claims-service` | `spring-boot-starter-data-mongodb`; test: Testcontainers `mongodb` |
+| `data-api-service` | `trino-jdbc`, `spring-boot-starter-jdbc` (for `platform_meta`), `spring-boot-starter-cache` + Caffeine |
+
+**Commands**
+
+| Purpose | Command (run from `services/`) |
+|---|---|
+| Build and unit tests (every push) | `./mvnw -B -ntp test` |
+| Full check (pull requests) | `./mvnw -B -ntp verify` |
+| One service and its dependencies | `./mvnw -pl policy-service -am verify` |
+| Run one service locally | `./mvnw -pl claims-service spring-boot:run -Dspring-boot.run.profiles=local` |
+
+**OpenAPI export.** An integration test in each service fetches `/v3/api-docs.yaml` and writes `target/openapi/<service>-v1.yaml`. CI diffs that file against `contracts/` (§14).
+
+#### 15.4.4 Java runtime and container images
+
+- **One multi-stage Dockerfile template**, `infrastructure/docker/java-service/Dockerfile`:
+  - Build stage: `eclipse-temurin:21-jdk` runs `./mvnw -pl <service> -am package -DskipTests`.
+  - Runtime stage: `eclipse-temurin:21-jre` with Spring Boot layered-JAR extraction (better Docker layer caching), running as a non-root user.
+- **Memory:** container `mem_limit: 384m` with `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=65 -XX:+UseSerialGC"`. This targets ≤ 350 MB RSS, matching the `apps` budget in §15.2. SerialGC is the lowest-overhead collector for small heaps.
+- **Health:** compose `healthcheck` on `/actuator/health/readiness`.
+- **`VERSIONS.md` records** Temurin 21 (exact update), the Maven Wrapper's Maven version, Spring Boot, springdoc, Testcontainers, and the storage images (MinIO tag and digest, SeaweedFS tag).
+
+---
+
+## 16. Architecture decision records
+
+Each record becomes its own file under `docs/decisions/` once accepted. Index: [docs/decisions/README.md](../decisions/README.md). **Accepted so far: ADR-002, ADR-003, ADR-023, ADR-024.**
+
+| ADR | Decision | Status | Alternatives considered |
+|---|---|---|---|
+| 001 | Monorepo for all components | Proposed | Polyrepo (unnecessary overhead for one engineer) |
+| [002](../decisions/ADR-002-object-storage.md) | **MinIO** as the default S3-compatible object storage; **SeaweedFS** as the fallback if a reliable MinIO community image is unavailable or causes maintenance issues. All application code uses the S3 API only (`s3a://` in Spark, Hadoop and Iceberg; the S3 SDK in Python). HDFS remains a separate M7 milestone. Configuration plan: §15.4.1. | **Accepted** (2026-12-11) | Garage, Ceph RGW; HDFS from day one (heavy); local filesystem (not representative) |
+| [003](../decisions/ADR-003-table-formats.md) | Batch Bronze: plain Parquet partitioned by `ingest_date` + `batch_id`. **CDC Bronze: Apache Iceberg, append-only**, written by Spark Structured Streaming, which also upserts into Silver. Silver and Gold: Apache Iceberg. | **Accepted** (2026-12-11; amended in v0.4 for CDC Bronze) | Plain Parquet for CDC Bronze (small files, manual exactly-once bookkeeping); Iceberg for all Bronze (more complex M1); Delta Lake (weaker Trino/Hive story for this stack) |
+| 004 | Medallion architecture (Bronze, Silver, Gold) | Proposed | — |
+| 005 | One ingestion path per source table at a time; payments move from batch to CDC at M4 | Proposed | Dual-path writes with conflict resolution (complex, error-prone) |
+| 006 | Deterministic `batch_id` and `_record_id` for idempotency | Proposed | Random UUIDs (reruns duplicate data) |
+| 007 | Order record versions by source version (LSN / `updated_at`), never by arrival time | Proposed | Last-write-wins by ingestion time (wrong under reordering) |
+| 008 | Debezium JSON converter without Schema Registry in M4; revisit Avro + Schema Registry in M6 | Proposed | Avro from the start (more RAM and moving parts while learning) |
+| 009 | Custom YAML-driven DQ rules in PySpark | Proposed | Great Expectations or Soda (heavier; can wrap later) |
+| 010 | Trino as the first SQL engine (M3); HiveServer2 in M7. Hive Metastore as the shared Iceberg catalog | Proposed | Iceberg REST catalog / Nessie; Hive-only from the start |
+| 011 | Soft deletes (`deleted_at`) in batch-ingested sources | Proposed | Periodic full-key reconciliation to detect hard deletes |
+| 012 | Streaming job runs as a long-lived service, supervised by Airflow health checks, **not** as an Airflow task | Proposed | Airflow-launched streaming task (fights Airflow's batch model) |
+| 013 | UTC everywhere; money as `DECIMAL(12,2)`; single currency (USD) | Proposed | — |
+| 014 | Airflow with LocalExecutor in dev | Proposed | CeleryExecutor (needs Redis and workers, more RAM) |
+| 015 | Python extractors land Bronze with `pyarrow` (no Spark needed in M1–M2) | Proposed | Spark JDBC extraction (heavier; less control over watermarks) |
+| 016 | **Hybrid data strategy.** A synthetic generator produces all source-system data. Public datasets (Kaggle or open data) are used only to calibrate generator profiles and, optionally, to seed a starting history. Profiles are committed; raw public data is not. | Proposed | Public dataset only (static, single table, unknown defects, too small); purely synthetic with guessed distributions (less realistic) |
+| 017 | External file ingestion through a landing zone, with content-hash deduplication and whole-file reject | Proposed | Loading reference data straight into Silver (skips Bronze and replay); row-level partial loads of bad files |
+| 018 | **Spring Boot for the application layer (required).** The four source systems are Spring Boot services that own their databases; serving to applications goes through a Spring Boot Data API. **All data-platform code (ingestion, processing, DQ, orchestration) stays Python and SQL.** | Proposed | Generator writing straight into databases (less realistic CDC, no API ingestion); Spring Boot for pipelines (fights the PySpark and Airflow ecosystem) |
+| 019 | Two write paths into the sources: validated API traffic, and an unvalidated "legacy import" path for bulk seed and defect injection | Proposed | API-only (no realistic bad data; REST too slow for bulk seeding); database-only (services become pointless) |
+| 020 | Transactional outbox + Debezium Outbox Event Router for policy domain events; raw table CDC stays for payments, so the two styles can be compared | Proposed | Dual write to the database and Kafka from the service (loses events on a crash); table CDC everywhere (consumers coupled to the database schema) |
+| 021 | Claims are ingested through a paginated (keyset cursor), rate-limited REST API from M2, replacing direct MongoDB reads. Answers Q2. | Proposed | Direct MongoDB extraction (no API-ingestion experience); FastAPI (Spring Boot chosen for consistency with ADR-018) |
+| 022 | `data-api-service` serves Gold through Trino JDBC, read-only, with role-based PII masking and caching; it doubles as the management-dashboard backend. Answers Q9 (backend). | Proposed | Separate FastAPI dashboard backend (duplicate effort); Superset only (no application-facing access) |
+| [023](../decisions/ADR-023-java-21-maven.md) | **Java 21 LTS** (Temurin) and **Maven** (multi-module `pom.xml`, Maven Wrapper) for all Java components. Configuration plan: §15.4.3 and §15.4.4. | **Accepted** (2026-12-11) | Java 25 LTS (newer, smaller ecosystem track record); Gradle (more flexible, but more build logic to learn and maintain) |
+| [024](../decisions/ADR-024-bucket-per-layer.md) | **One bucket per layer** (`landing`, `bronze`, `silver`, `gold`, `platform`) with bucket-scoped permissions from a single access matrix. Answers Q14. | **Accepted** (2026-12-11) | Single `lake` bucket with prefix-scoped policies (not portable to SeaweedFS); one bucket per source system (too many buckets, and layer access is the boundary that matters) |
+
+---
+
+## 17. Open questions for review
+
+**No open question blocks Milestone 1.** Decided so far: Q4 (v0.2); Q2 and Q9 (v0.3); Q1, Q3 and Q13 (v0.4); Q14 (v0.5). The remaining questions can be answered during the milestones that need them.
+
+| # | Question | Recommendation |
+|---|---|---|
+| Q1 | ~~Object storage?~~ **Decided (v0.4):** MinIO by default, SeaweedFS as fallback, S3 API only (ADR-002, §15.4.1). | — |
+| Q2 | ~~Claims access path?~~ **Decided (v0.3):** a Claims API in `claims-service` (Spring Boot) with keyset paging and rate limits, used from M2 (§4.5, ADR-021). Direct MongoDB access only in M1 and the NiFi POC. | — |
+| Q3 | ~~Bronze CDC format?~~ **Decided (v0.4):** append-only Apache Iceberg tables, written by Spark Structured Streaming, which also upserts into Silver (ADR-003, §5.2). | — |
+| Q4 | ~~External data source: include one?~~ **Decided (v0.2):** yes. Public reference files through a landing zone, starting in M2 with `external.country_region` and an optional `external.market_benchmark` (§5.5). Public datasets also calibrate the generator (§4.6.3). | — |
+| Q11 | Which public datasets will you use for calibration? Shortlist in M1 using the criteria in §4.6.3. | One HEALTH-premium dataset and one AUTO-claims dataset; keep everything else on `default.yaml` assumptions |
+| Q12 | Use `seed --from-dataset` at all, or calibration only? | Calibration only for M1; add `--from-dataset` later only if the demo benefits from "real-looking" history |
+| Q13 | ~~Java version and build tool?~~ **Decided (v0.4):** Java 21 LTS, Maven with `pom.xml` (ADR-023, §15.4.3). | — |
+| Q14 | ~~Bucket layout?~~ **Decided (v0.5):** one bucket per layer (`landing`, `bronze`, `silver`, `gold`, `platform`) with bucket-scoped permissions (ADR-024, §6.1). | — |
+| Q5 | **Should the Policy DB also use CDC** in M4, or payments only? | Payments only in M4; policies optionally in M6 as a stretch. |
+| Q6 | **History in Silver:** add SCD Type 2 for customers and policies (enables "as-of" analysis of policy status)? | Not in v1. Bronze keeps the history, so add SCD2 for policies in M6 if time allows. |
+| Q7 | **Benchmark scale:** is 50M payments on the laptop realistic, or do the largest runs go to a cloud VM? | 1M and 10M locally, 50M on a temporary Azure VM in M7. Document both. |
+| Q8 | **Alert channel:** Discord, Slack, Telegram or email? | Discord or Slack webhook (free and easy to show in a demo). |
+| Q9 | ~~Management dashboard stack?~~ **Decided (v0.3):** backend = `data-api-service` (Spring Boot, §7.6); frontend = thin React app after M6 if time allows; Grafana until then. | — |
+| Q10 | **CI platform:** GitHub Actions? Public repository? | GitHub Actions, public repo (portfolio). Check that no secrets are committed before making it public. |
+
+---
+
+## 18. Milestones and acceptance criteria
+
+A milestone is **done** only when its acceptance criteria are demonstrated, its tests pass in CI, and its documentation is updated (project.md, Rule 3).
+
+### M1 — Foundation
+**Tasks**
+- Repo skeleton, `pyproject.toml`, `ruff`, `pytest`, CI workflow, `.gitattributes`, `.env.example`, `.wslconfig` guidance.
+- Compose profiles `sources`, `apps` and `lake`.
+- Object storage per §15.4.1: `storage-minio.yml` (pinned by digest) and `storage-seaweedfs.yml`, the portable `init_object_store.py`, per-backend user and policy config, the conformance suite (items 1–3 and 8 in M1), and runbook `rb-storage-backend-switch.md`.
+- Maven build per §15.4.3: parent `pom.xml`, Maven Wrapper, enforcer, surefire/failsafe, JaCoCo; the Dockerfile template per §15.4.4.
+- `services/` multi-module build with `common`, and the four business services: thin REST APIs, business rules and state machines, Flyway migrations (which define the schemas in §4.2–4.4), Actuator and Prometheus endpoint, OpenAPI export, Testcontainers tests.
+- Source schemas and migrations for the three Postgres DBs; MongoDB collection and indexes.
+- Data contracts v1 (YAML).
+- Generator: `seed`, `simulate`, defect injection with a ground-truth manifest, `default.yaml` profile, `report` realism check.
+- Public data: shortlist and licence-check datasets (Q11); `download_public_data.py`; `calibrate` producing ≥ 1 calibrated profile with provenance; `docs/data-sources.md`.
+- `platform_meta` schema: `ingestion_watermarks`, `batch_runs`, `dq_results`.
+- Python batch extractors for all four sources → Bronze (Parquet, metadata columns, staging/commit).
+
+**Acceptance criteria**
+- [ ] `docker compose --profile sources --profile lake up` starts cleanly on the laptop; measured RAM is recorded.
+- [ ] `./mvnw -B -ntp verify` passes from a clean clone, both on Windows (`mvnw.cmd`) and in CI, with Java 21; the enforcer rejects other Java versions.
+- [ ] The object-store conformance suite passes on **MinIO** (CI) and **SeaweedFS** (once, result documented). Switching `STORAGE_BACKEND` requires no change to application configuration.
+- [ ] All five buckets are created by `init_object_store.py`. Every cell of the §6.1 access matrix is enforced on both backends (conformance item 8), and both backends' policies are generated from `access-matrix.yaml`.
+- [ ] The CI check confirms that no backend-specific SDK is used outside `infrastructure/` and `scripts/init_*`.
+- [ ] All four services start and report healthy; each owns its own database and runs within its memory cap (measured).
+- [ ] `simulate` drives realistic traffic **through the APIs**; invalid operations (e.g. completing a payment twice) are rejected with `4xx`.
+- [ ] Seed `small` completes through the legacy import path; row counts match the generator's report.
+- [ ] Generated data passes the realism check against its profile (§4.6.7), for both `default` and ≥ 1 calibrated profile.
+- [ ] A fresh clone with **no Kaggle account** can seed and run using `default.yaml`.
+- [ ] Every public dataset used has its licence, source and checksum recorded; no raw public data is committed.
+- [ ] Each extractor lands Bronze with every metadata column in Section 6.3.
+- [ ] Re-running the same extraction window produces **identical** Bronze content (same `batch_id`, same files, no duplicates).
+- [ ] Killing an extractor mid-run leaves no committed partial batch and an unchanged watermark.
+- [ ] Incremental run after `simulate` picks up only changed rows.
+- [ ] Unit + contract tests pass in CI; README quick-start works from a clean clone.
+
+### M2 — Data Lake Architecture
+**Tasks**
+- Iceberg + catalog setup; Silver tables; DQ engine and rule catalog; quarantine tables; partitioning per Section 6.4; first Gold dataset (`monthly_revenue`) with local PySpark.
+- External file ingestion (§5.5): landing zone, `ingest_external_files` job, `external.country_region` contract and Silver table.
+- Claims extraction API in `claims-service` (keyset paging, rate limit, OpenAPI contract); switch the Python claims extractor from MongoDB to the API (resumable cursor, `429` handling).
+
+**Acceptance criteria**
+- [ ] DQ results match the generator's defect manifest (± 0 for deterministic defects).
+- [ ] Every quarantined record has ≥ 1 rule ID and reason.
+- [ ] Silver `MERGE` is idempotent (checksum test) and order-independent (shuffle-input test).
+- [ ] Full rebuild from Bronze equals the incremental result.
+- [ ] Dropping the same external file twice ingests it once; a malformed file lands in `_rejected/` with a reason and nothing reaches Bronze.
+- [ ] Claims extracted through the API match a direct MongoDB count and checksum for the same window.
+- [ ] With the rate limit forced low, extraction still completes correctly (retries visible in metrics); killing the extractor mid-run and retrying resumes from the stored cursor without duplicates.
+- [ ] Data dictionary written for Silver tables and `gold.monthly_revenue`.
+
+### M3 — Distributed Processing
+**Tasks**
+- Spark cluster (master + worker) with the Iceberg runtime; all Gold datasets; Trino over the catalog; explain-plan analysis; Pandas-vs-Spark benchmark.
+
+**Acceptance criteria**
+- [ ] All five Gold datasets build on the Spark cluster and are queryable from Trino.
+- [ ] Gold reconciles with direct source queries (Q1–Q5 answers match to the cent and to the row).
+- [ ] Benchmark report at 1M and 10M payments (hardware, configuration, wall time, peak memory), including where Pandas wins.
+- [ ] At least one documented optimization with before/after metrics (e.g. broadcast join, AQE, partition pruning).
+
+### M4 — Streaming and CDC
+**Tasks**
+- Kafka (KRaft) + Kafka Connect + Debezium; Payment DB logical replication; streaming job → Bronze + Silver; DLQ; disable `ingest_payments_batch`.
+- Transactional outbox in `policy-service`; `policy-outbox` connector with the Outbox Event Router; `stream_policy_events` → Bronze + `silver.policy_events`; table-CDC vs outbox comparison ADR.
+
+**Acceptance criteria**
+- [ ] A payment updated `PENDING → COMPLETED` in Postgres appears in `silver.payments` within **≤ 60 s p95** (measured over ≥ 1,000 events, using `edl_stream_event_latency_seconds`).
+- [ ] Inserts, updates and **deletes** are all reflected correctly in Silver.
+- [ ] Bronze CDC tables are provably **append-only**: a test inspects the Iceberg snapshot history and finds only `append` (streaming), `replace` (compaction) and `delete` (whole-partition retention) operations, with no `overwrite`.
+- [ ] Re-running a micro-batch epoch (forced replay) adds no rows to Bronze, thanks to the `edl.stream-epoch` check.
+- [ ] After nightly compaction, the previous day's CDC Bronze partition has ≤ 10 data files per stream.
+- [ ] Conformance items 5–7 (Iceberg, streaming checkpoints, Trino) pass on MinIO.
+- [ ] Injected duplicates and out-of-order replays do not change the final Silver state (test).
+- [ ] Malformed events land in the DLQ; the stream keeps running.
+- [ ] Killing and restarting the streaming job loses no events and creates no duplicates.
+- [ ] A Debezium snapshot plus streaming gives the same Silver state as the M3 batch path did for the same data.
+- [ ] Every committed policy status change produces exactly one event in `silver.policy_events` (after deduplication) within ≤ 60 s p95; a rolled-back transaction produces none (test).
+- [ ] Killing `policy-service` immediately after a commit still delivers the event (F12).
+
+### M5 — Orchestration
+**Tasks**
+- Airflow (LocalExecutor); all DAGs from Section 9.1; retries, timeouts and duration alerts; backfill DAG; streaming health check; NiFi POC begins.
+
+**Acceptance criteria**
+- [ ] The complete daily flow runs unattended for 3 consecutive simulated days.
+- [ ] A failed extraction blocks only its dependents; a rerun succeeds without duplicates.
+- [ ] Backfill of an arbitrary 3-day window produces the same Gold as the original runs.
+- [ ] Runbooks F1, F4, F5 and F10 written and rehearsed.
+
+### M6 — Enterprise Operations
+**Tasks**
+- Prometheus, Grafana, Alertmanager and exporters; metrics and alerts from Section 12 (including Spring Boot service metrics); structured logging; integration and E2E suites in CI; chaos tests F1–F13 (using the services' `chaos` profile); NiFi vs Python comparison ADR.
+- `data-api-service` (§7.6): Gold endpoints, dataset catalogue, platform endpoints for the dashboard, API-key roles with PII masking, caching, OpenAPI contract.
+- `customer-service` `/v2` with strict email validation; v1 deprecation exercised per §11.
+- Optional: thin React management dashboard on top of the Data API.
+
+**Acceptance criteria**
+- [ ] Every alert in Section 12.2 is triggered at least once by a test or chaos scenario, with a screenshot or log as evidence.
+- [ ] Seven Grafana dashboards provisioned as code.
+- [ ] All thirteen failure scenarios executed, with outcomes recorded in `docs/runbooks/`.
+- [ ] Data API: `/v1/customers/{id}/360` p95 measured on warm and cold cache and reported; the `analyst` role never receives unmasked PII (test); every PII access appears in the audit log.
+- [ ] Coverage ≥ 80% on the target packages; E2E suite green.
+- [ ] A demo script exists that shows a live CDC event moving from Postgres to Gold, plus a recovery from a failure, in under 10 minutes.
+
+### M7 — Hadoop and Cloud
+**Tasks**
+- HDFS + YARN deployment; run Spark on YARN against HDFS; HiveServer2 over the same tables; deploy selected components to Azure (ADLS Gen2, Azure Databricks or Spark on VM, Key Vault); 50M-row benchmark.
+
+**Acceptance criteria**
+- [ ] The same Gold pipelines run against HDFS with only a configuration change.
+- [ ] Hive queries return the same results as Trino for the Gold tables.
+- [ ] Azure deployment documented (architecture, costs incurred, teardown procedure).
+- [ ] 50M-row benchmark published with full environment details.
+
+---
+
+## 19. Glossary
+
+| Term | Meaning |
+|---|---|
+| CDC | Change data capture: streaming row-level changes from a database's transaction log |
+| LSN | Log sequence number: PostgreSQL's position in the write-ahead log, which orders changes |
+| WAL | Write-ahead log |
+| Replication slot | Postgres object that retains WAL until a consumer (Debezium) confirms it has read it |
+| Medallion | Bronze (raw) → Silver (clean) → Gold (business) layering |
+| Watermark (batch) | Highest `updated_at` already ingested for a source entity |
+| Watermark (streaming) | Spark's event-time threshold for late data |
+| Idempotent | Running an operation more than once has the same effect as running it once |
+| DLQ | Dead-letter queue: where unprocessable messages go, so they can be inspected |
+| Quarantine | Lake area holding records that failed DQ, with reasons |
+| AQE | Adaptive Query Execution: Spark's runtime plan optimization |
+| SCD2 | Slowly changing dimension Type 2: history kept as versioned rows |
+| Transactional outbox | Pattern where a service writes its business change and an event row in the same database transaction; a CDC tool then publishes the event, avoiding lost or phantom events |
+| Outbox Event Router | Debezium transform that turns outbox-table rows into clean business events on Kafka |
+| Keyset pagination | Paging by "after this sort key" (a cursor) instead of `OFFSET`; stable while data changes |
+| Flyway | Database migration tool that versions schema changes as ordered SQL scripts |
+| Actuator / Micrometer | Spring Boot's health/management endpoints and metrics library (exports to Prometheus) |
