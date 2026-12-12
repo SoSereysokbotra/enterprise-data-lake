@@ -88,11 +88,13 @@ services:
 
   platform-meta-db:
     # The platform's own bookkeeping, not a source system (spec §3.2, §5.1): watermarks,
-    # batch runs and DQ results. It lives on the host-side lake path because the host-side
-    # extractors are its only writer; the platform's apps read it too (dashboard, data-api).
-    # Its schema is versioned SQL applied with its own idempotent applier
-    # (ingestion/metadata/schema.py), not Flyway: Flyway belongs to the Java services (§4.1).
+    # batch runs and DQ results. It belongs to the `lake` profile with the object store
+    # (§15.2): the lake's state, needed whenever Bronze is written. It is defined here only to
+    # share the Postgres template and the roles script with the source databases.
+    # Its schema is versioned SQL applied by `python -m ingestion.metadata migrate`, not
+    # Flyway: Flyway belongs to the Java services (§4.1).
     <<: *postgres
+    profiles: ["lake"]
     environment:
       POSTGRES_DB: platform_meta
       POSTGRES_USER: postgres

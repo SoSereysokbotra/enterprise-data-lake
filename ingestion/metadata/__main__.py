@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ERROR
     except psycopg.Error as err:
         print(f"error: platform_meta is not reachable on {connection.host}:{connection.port} "
-              f"(start it with `docker compose --profile sources up -d`): {err}", file=sys.stderr)
+              f"(start it with `docker compose --profile lake up -d`): {err}", file=sys.stderr)
         return EXIT_ERROR
     return EXIT_OK
 

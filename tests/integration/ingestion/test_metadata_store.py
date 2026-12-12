@@ -1,7 +1,7 @@
 """The platform_meta store against the running database (spec §5.1 guarantees).
 
 Needs the `sources` profile and the schema applied:
-    docker compose --profile sources up -d --wait platform-meta-db
+    docker compose --profile lake up -d --wait platform-meta-db
     uv run python -m ingestion.metadata migrate
     uv run pytest -m integration tests/integration/ingestion/test_metadata_store.py
 
@@ -36,7 +36,7 @@ def connection() -> Connection:
     try:
         missing = connection.missing()
     except psycopg.OperationalError as exc:
-        pytest.fail(f"platform_meta not reachable; start it with: docker compose --profile sources up -d --wait "
+        pytest.fail(f"platform_meta not reachable; start it with: docker compose --profile lake up -d --wait "
                     f"platform-meta-db ({exc})")
     if missing:
         pytest.fail(f"schema not applied ({missing}); run: uv run python -m ingestion.metadata migrate")
