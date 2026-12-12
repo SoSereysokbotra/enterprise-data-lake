@@ -86,6 +86,26 @@ services:
     volumes:
       - payment-db-data:/var/lib/postgresql/data
 
+  platform-meta-db:
+    # The platform's own bookkeeping, not a source system (spec §3.2, §5.1): watermarks,
+    # batch runs and DQ results. It lives on the host-side lake path because the host-side
+    # extractors are its only writer; the platform's apps read it too (dashboard, data-api).
+    # Its schema is versioned SQL applied with its own idempotent applier
+    # (ingestion/metadata/schema.py), not Flyway: Flyway belongs to the Java services (§4.1).
+    <<: *postgres
+    environment:
+      POSTGRES_DB: platform_meta
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set it in .env (copy .env.example)}
+      EDL_ROLE_PREFIX: platform
+      EDL_OWNER_PASSWORD: ${PLATFORM_DB_OWNER_PASSWORD:?set it in .env}
+      EDL_APP_PASSWORD: ${PLATFORM_DB_APP_PASSWORD:?set it in .env}
+      EDL_EXTRACT_PASSWORD: ${PLATFORM_DB_EXTRACT_PASSWORD:?set it in .env}
+    ports:
+      - "127.0.0.1:${PLATFORM_DB_HOST_PORT:-5436}:5432"
+    volumes:
+      - platform-meta-db-data:/var/lib/postgresql/data
+
   claims-db:
     # Pinned by tag AND digest. Record changes in infrastructure/VERSIONS.md.
     image: mongo:8.0@sha256:a41c17abd625b1417858c7c316906cf295f219a8d2fa19340b96be04b3233908
@@ -124,6 +144,7 @@ volumes:
   policy-db-data:
   payment-db-data:
   claims-db-data:
+  platform-meta-db-data:
 
 configs:
   postgres_roles:
