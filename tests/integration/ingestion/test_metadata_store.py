@@ -1,0 +1,156 @@
+"""The platform_meta store against the running database (spec §5.1 guarantees).
+
+Needs the `sources` profile and the schema applied:
+    docker compose --profile sources up -d --wait platform-meta-db
+    uv run python -m ingestion.metadata migrate
+    uv run pytest -m integration tests/integration/ingestion/test_metadata_store.py
+
+Every test uses its own source_system name and deletes its rows afterwards, so the real
+watermarks of crm, policy, payment and claims are never touched.
+
+Each check reads through a SECOND connection: what one connection sees of its own writes
+proves nothing about what was committed.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+import psycopg
+import pytest
+
+from ingestion.metadata.schema import Connection
+from ingestion.metadata.store import BatchSpec, MetadataStore
+
+pytestmark = pytest.mark.integration
+
+W0 = datetime(2026, 12, 1, tzinfo=UTC)
+W1 = W0 + timedelta(hours=1)
+W2 = W1 + timedelta(hours=1)
+
+
+@pytest.fixture(scope="module")
+def connection() -> Connection:
+    connection = Connection.from_env()
+    try:
+        missing = connection.missing()
+    except psycopg.OperationalError as exc:
+        pytest.fail(f"platform_meta not reachable; start it with: docker compose --profile sources up -d --wait "
+                    f"platform-meta-db ({exc})")
+    if missing:
+        pytest.fail(f"schema not applied ({missing}); run: uv run python -m ingestion.metadata migrate")
+    return connection
+
+
+@pytest.fixture
+def source(connection: Connection):
+    name = f"test_{uuid.uuid4().hex[:10]}"
+    yield name
+    with connection.connect("app", autocommit=True) as conn:
+        for table in ("batch_runs", "ingestion_watermarks", "dq_results"):
+            conn.execute(f"DELETE FROM {table} WHERE source_system = %s", (name,))
+
+
+@pytest.fixture
+def store(connection: Connection):
+    with MetadataStore(connection.connect("app", autocommit=True)) as store:
+        yield store
+
+
+@pytest.fixture
+def reader(connection: Connection):
+    with connection.connect("extract", autocommit=True) as conn:
+        yield conn
+
+
+def spec(source: str, start: datetime = W0, end: datetime = W1) -> BatchSpec:
+    return BatchSpec(f"{source}-{start:%H}", source, "things", start, end)
+
+
+def committed_watermark(reader: psycopg.Connection, source: str) -> datetime | None:
+    row = reader.execute("SELECT last_watermark FROM ingestion_watermarks WHERE source_system = %s",
+                         (source,)).fetchone()
+    return row[0] if row else None
+
+
+def status(reader: psycopg.Connection, batch_id: str) -> tuple:
+    return reader.execute("SELECT status, attempt, row_count, bytes, files FROM batch_runs WHERE batch_id = %s",
+                          (batch_id,)).fetchone()
+
+
+def test_commit_is_durable_and_advances_the_watermark(store, reader, source):
+    batch = spec(source)
+    started = store.start(batch, contract_version=1)
+    assert started.attempt == 1
+    # A read on the store's connection between start and commit must not turn the commit
+    # into a savepoint that is rolled back on close (the autocommit requirement).
+    assert store.watermark(source, "things") is None
+    assert status(reader, batch.batch_id)[0] == "RUNNING"
+
+    store.commit(batch, row_count=3, files=["a.parquet"], bytes_written=1234)
+
+    assert status(reader, batch.batch_id) == ("COMMITTED", 1, 3, 1234, ["a.parquet"])
+    assert committed_watermark(reader, source) == W1
+
+
+def test_failure_keeps_the_previous_watermark(store, reader, source):
+    first = spec(source)
+    store.start(first)
+    store.commit(first, row_count=1, files=["a.parquet"])
+    second = spec(source, W1, W2)
+    store.start(second)
+
+    store.fail(second, "connection reset")
+
+    assert status(reader, second.batch_id)[0] == "FAILED"
+    assert committed_watermark(reader, source) == W1
+
+
+def test_rerun_reuses_the_batch_and_keeps_ingested_at(store, reader, source):
+    batch = spec(source)
+    first = store.start(batch)
+    store.fail(batch, "boom")
+
+    second = store.start(batch)
+
+    assert second.attempt == 2
+    assert second.ingested_at == first.ingested_at
+    assert reader.execute("SELECT count(*) FROM batch_runs WHERE source_system = %s", (source,)).fetchone()[0] == 1
+
+
+def test_an_old_window_never_rewinds_the_watermark(store, reader, source):
+    late = spec(source, W1, W2)
+    store.start(late)
+    store.commit(late, row_count=0, files=[])
+    early = spec(source)
+    store.start(early)
+
+    store.commit(early, row_count=0, files=[])
+
+    assert committed_watermark(reader, source) == W2
+
+
+def test_only_a_running_batch_can_be_committed(store, source):
+    batch = spec(source)
+    store.start(batch)
+    store.fail(batch, "boom")
+
+    with pytest.raises(RuntimeError, match="not RUNNING"):
+        store.commit(batch, row_count=0, files=[])
+
+
+def test_dq_results_are_upserted_per_rule(store, reader, source):
+    for failed in (2, 0):
+        store.record_dq(run_id="r1", source_system=source, source_entity="things", rule_id="CUS-002",
+                        severity="error", passed=10, failed=failed)
+
+    rows = reader.execute("SELECT passed_count, failed_count FROM dq_results WHERE source_system = %s",
+                          (source,)).fetchall()
+    assert rows == [(10, 0)]
+
+
+def test_the_read_only_role_cannot_write(reader, source):
+    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+        reader.execute("INSERT INTO ingestion_watermarks (source_system, source_entity, last_watermark) "
+                       "VALUES (%s, 'things', now())", (source,))
