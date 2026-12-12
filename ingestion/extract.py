@@ -192,7 +192,7 @@ class Extractor:
             # stays RUNNING (never COMMITTED) and the watermark does not move.
             try:
                 self.metadata.fail(spec, f"{type(err).__name__}: {err}")
-            except Exception:  # noqa: BLE001 - the original error matters more
+            except Exception:
                 log.exception("%s: could not record the failure of batch %s", contract.name, spec.batch_id)
             raise
         result.status, result.rows, result.bytes, result.files = "COMMITTED", writer.rows, writer.bytes, files
@@ -260,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
             source = sources.for_contract(contract)
             try:
                 result = extractor.run(contract, source, window=replay, pipeline_run_id=args.pipeline_run_id)
-            except Exception as err:  # noqa: BLE001 - report it and go on with the next contract
+            except Exception as err:
                 log.exception("%s: extraction failed", contract.name)
                 result = Result(contract.name, "FAILED", error=f"{type(err).__name__}: {err}")
                 failed = True

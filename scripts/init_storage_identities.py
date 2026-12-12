@@ -21,8 +21,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import yaml
 from dotenv import load_dotenv
@@ -33,7 +34,7 @@ OUTPUT_PATHS = {"seaweedfs": REPO_ROOT / "infrastructure" / "storage" / "seaweed
 
 PERMISSIONS = {"read", "write"}
 # SeaweedFS bucket-scoped actions. "read" means get + list; "write" means put + delete.
-SEAWEEDFS_ACTIONS = {"read": ("Read", "List"), "write": ("Write",)}
+SEAWEEDFS_ACTIONS: dict[str, tuple[str, ...]] = {"read": ("Read", "List"), "write": ("Write",)}
 SEAWEEDFS_ADMIN_ACTIONS = ["Admin", "Read", "List", "Tagging", "Write"]
 
 
@@ -79,7 +80,7 @@ def render_seaweedfs(matrix: Mapping[str, Any], env: Mapping[str, str]) -> dict[
     validate_matrix(matrix)
     bucket_names = {var: _require(env, var) for var in matrix["buckets"]}
 
-    identities = [
+    identities: list[dict[str, Any]] = [
         {
             "name": "admin",
             "credentials": [

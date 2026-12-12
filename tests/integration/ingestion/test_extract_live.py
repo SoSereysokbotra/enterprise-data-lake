@@ -119,7 +119,7 @@ def count_in_source(contract: contracts.Contract, window: Window) -> int:
             source.close()
     with source.connect(autocommit=True) as conn:
         return conn.execute(
-            f"SELECT count(*) FROM {contract.source_entity} "  # noqa: S608 - contract names
+            f"SELECT count(*) FROM {contract.source_entity} "
             f"WHERE {contract.watermark} >= %s AND {contract.watermark} < %s",
             (window.start, window.end),
         ).fetchone()[0]

@@ -77,7 +77,7 @@ def test_invalid_quantiles_are_rejected(raw, message):
 
 
 def test_mix_must_sum_to_one():
-    with pytest.raises(ProfileError, match="sum to 0.9"):
+    with pytest.raises(ProfileError, match=r"sum to 0\.9"):
         Mix.parse({"A": 0.5, "B": 0.4}, "x")
 
 

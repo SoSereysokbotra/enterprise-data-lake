@@ -169,7 +169,7 @@ def test_a_null_the_contract_forbids_is_still_landed(object_store, customers):
 
 
 def test_a_value_of_the_wrong_type_fails_the_chunk(object_store, customers):
-    with pytest.raises(Exception, match="(?i)int|convert"):
+    with pytest.raises(Exception, match=r"(?i)int|convert"):
         writer(object_store, customers).stage([customer("not-a-number")])
 
 

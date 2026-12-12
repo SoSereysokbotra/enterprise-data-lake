@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -157,7 +157,7 @@ class BatchWriter:
         if leftovers:
             self.store.delete(leftovers)
 
-    def stage(self, rows: list[Mapping[str, Any]]) -> str | None:
+    def stage(self, rows: Sequence[Mapping[str, Any]]) -> str | None:
         """Write one chunk as the next staged Parquet file (§5.1 step 6); returns its key."""
         if not rows:
             return None
@@ -193,7 +193,7 @@ class BatchWriter:
             self.store.delete(self.staged)
         return published
 
-    def _table(self, rows: list[Mapping[str, Any]]) -> pa.Table:
+    def _table(self, rows: Sequence[Mapping[str, Any]]) -> pa.Table:
         contract = self.contract
         source_columns = contract.bronze_columns
         data: dict[str, list[Any]] = {column.name: [] for column in source_columns}

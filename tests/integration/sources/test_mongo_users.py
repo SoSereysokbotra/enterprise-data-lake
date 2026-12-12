@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import pytest
 from pymongo.errors import OperationFailure
-
 from source_dbs import CLAIMS_DB, mongo_client
 
 pytestmark = pytest.mark.integration

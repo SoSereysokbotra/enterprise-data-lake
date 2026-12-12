@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from ingestion.metadata.schema import Connection
 
@@ -180,7 +181,7 @@ class MetadataStore:
                        files = %s, error = NULL
                  WHERE batch_id = %s AND status = 'RUNNING'
                 """,
-                (row_count, bytes_written, psycopg.types.json.Jsonb(files), spec.batch_id),
+                (row_count, bytes_written, Jsonb(files), spec.batch_id),
             ).rowcount
             if updated != 1:
                 raise RuntimeError(f"batch {spec.batch_id} is not RUNNING; refusing to commit it")
@@ -256,6 +257,6 @@ class MetadataStore:
                     severity,
                     passed,
                     failed,
-                    psycopg.types.json.Jsonb(details) if details is not None else None,
+                    Jsonb(details) if details is not None else None,
                 ),
             )

@@ -40,11 +40,8 @@ class FakeMetadata:
         # The same rule as MetadataStore.advance_watermark: only a contiguous window moves it.
         key = (spec.source_system, spec.source_entity)
         current = self.watermarks.get(key)
-        if (
-            current is None
-            and spec.window_start == extract.FIRST_WINDOW_START
-            or current is not None
-            and spec.window_start <= current < spec.window_end
+        if (current is None and spec.window_start == extract.FIRST_WINDOW_START) or (
+            current is not None and spec.window_start <= current < spec.window_end
         ):
             self.watermarks[key] = spec.window_end
 

@@ -14,7 +14,6 @@ import uuid
 import psycopg
 import pytest
 from pymongo.errors import ServerSelectionTimeoutError
-
 from source_dbs import CLAIMS_DB, PG_SOURCES, PgSource, mongo_client
 
 

@@ -25,6 +25,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import httpx
 
@@ -194,7 +195,9 @@ class Simulator:
             self.policies[policy_id] = PolicyState(customer_id, ptype, freq, premium, start, end, status)
             self.open_policies[customer_id] += 1
         with PAYMENT_DB.connect("extract") as conn:
-            last_due = dict(conn.execute("SELECT policy_id, max(due_date) FROM payments GROUP BY policy_id"))
+            last_due: dict[int, date] = dict(
+                conn.execute("SELECT policy_id, max(due_date) FROM payments GROUP BY policy_id")
+            )
             for payment_id, policy_id, customer_id, due, status in conn.execute(
                 "SELECT payment_id, policy_id, customer_id, due_date, status FROM payments "
                 "WHERE status IN ('PENDING', 'FAILED')"
@@ -667,7 +670,7 @@ class Simulator:
 
     def _do_invalid_operation(self) -> bool:
         """Sends a request the services must refuse; anything but the expected 4xx is a fault."""
-        options = []
+        options: list[tuple[str, str, str, dict[str, Any] | None, int]] = []
         if self.completed:
             payment_id = self.rng.choice(self.completed)
             options.append(

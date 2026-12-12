@@ -9,6 +9,7 @@ Validation is strict: a typo in a profile must fail loudly, not silently fall ba
 from __future__ import annotations
 
 import bisect
+import itertools
 import math
 import random
 from dataclasses import dataclass, replace
@@ -86,7 +87,7 @@ class Quantiles:
         values = tuple(v for _, v in points)
         if probs[0] != 0 or probs[-1] != 1:
             raise ProfileError(f"{where}: needs both p0 (minimum) and p100 (maximum)")
-        if any(b < a for a, b in zip(values, values[1:], strict=False)):
+        if any(b < a for a, b in itertools.pairwise(values)):
             raise ProfileError(f"{where}: values must not decrease as the percentile grows")
         return cls(probs, values)
 

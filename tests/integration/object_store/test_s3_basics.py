@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from botocore.exceptions import ClientError
-
 from conftest import component_client, delete_prefix
 
 pytestmark = pytest.mark.integration
