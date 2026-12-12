@@ -1,0 +1,239 @@
+"""Incremental batch extraction, source -> Bronze (spec §5.1).
+
+    uv run python -m ingestion.extract --all                 # every contract, from its watermark
+    uv run python -m ingestion.extract crm.customers claims.claims
+    uv run python -m ingestion.extract payment.payments \\
+        --window-start 2026-12-01T00:00:00Z --window-end 2026-12-02T00:00:00Z   # replay one window
+
+Per contract and run (§5.1):
+ 1. read last_watermark from platform_meta;
+ 2. window = [last_watermark - overlap, extraction_start), extraction_start from the source's clock;
+ 3. batch_id = sha256(source|entity|window_start|window_end)[:16];
+ 4. register the batch RUNNING;
+ 5-6. stream the window in chunks into _staging/<batch_id>/ as Parquet with the metadata columns;
+ 7. move the files to the final path and mark the batch COMMITTED with its manifest;
+ 8. advance the watermark to window_end, in the same transaction as 7;
+ 9. log the batch metrics (rows, bytes, duration, lag) as one JSON line.
+
+A failure before 7 leaves no committed batch and the watermark unchanged. Connection errors
+are retried 5 times with exponential backoff and full jitter; after that the run fails
+(Airflow's retry policy takes over from M5). Prints one JSON summary line per contract.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import random
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
+
+import psycopg
+from botocore.exceptions import ConnectionClosedError, ConnectTimeoutError, EndpointConnectionError, ReadTimeoutError
+from pymongo.errors import ConnectionFailure
+
+from ingestion import contracts, sources
+from ingestion.bronze import BatchWriter
+from ingestion.contracts import Contract
+from ingestion.metadata.store import HISTORY_START, BatchSpec, MetadataStore
+from ingestion.objectstore import ObjectStore, S3ObjectStore
+from ingestion.sources import Source, Window
+
+log = logging.getLogger("ingestion.extract")
+
+DEFAULT_OVERLAP = timedelta(minutes=5)
+DEFAULT_CHUNK_SIZE = 50_000
+# The first run of an entity has no watermark: it extracts everything up to now.
+FIRST_WINDOW_START = HISTORY_START
+RETRIES = 5
+BACKOFF_BASE_S = 1.0
+BACKOFF_CAP_S = 30.0
+
+RETRYABLE = (psycopg.OperationalError, ConnectionFailure, EndpointConnectionError, ConnectionClosedError,
+             ConnectTimeoutError, ReadTimeoutError, ConnectionError)
+
+
+def plan_window(last_watermark: datetime | None, extraction_start: datetime,
+                overlap: timedelta = DEFAULT_OVERLAP) -> Window | None:
+    """§5.1 step 2. ``None`` when there is nothing to extract (the window would be empty)."""
+    start = FIRST_WINDOW_START if last_watermark is None else last_watermark - overlap
+    start, end = _as_utc(start), _as_utc(extraction_start)
+    return Window(start, end) if start < end else None
+
+
+def batch_id(source_system: str, source_entity: str, window: Window) -> str:
+    """§5.1 step 3 (ADR-006). Bounds are written as UTC ISO-8601 with microseconds."""
+    key = "|".join((source_system, source_entity, _iso(window.start), _iso(window.end)))
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def backoff(retry: int, rand: Callable[[float, float], float] = random.uniform) -> float:
+    """Full jitter: a random delay up to base * 2^retry, capped."""
+    return rand(0.0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** retry))
+
+
+@dataclass
+class Result:
+    contract: str
+    status: str                     # COMMITTED, SKIPPED or FAILED
+    batch_id: str | None = None
+    window_start: str | None = None
+    window_end: str | None = None
+    rows: int = 0
+    bytes: int = 0
+    files: list[str] = field(default_factory=list)
+    attempts: int = 0
+    duration_s: float = 0.0
+    lag_s: float | None = None      # commit time minus window end: how stale the newest data can be
+    error: str | None = None
+
+    def json(self) -> str:
+        return json.dumps(asdict(self), separators=(",", ":"))
+
+
+class Extractor:
+    def __init__(self, metadata: MetadataStore, objects: ObjectStore, *,
+                 chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: timedelta = DEFAULT_OVERLAP,
+                 retries: int = RETRIES, sleep: Callable[[float], None] = time.sleep,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
+        if chunk_size < 1:
+            raise ValueError("chunk_size must be positive")
+        self.metadata = metadata
+        self.objects = objects
+        self.chunk_size = chunk_size
+        self.overlap = overlap
+        self.retries = retries
+        self._sleep = sleep
+        self._monotonic = monotonic
+
+    def run(self, contract: Contract, source: Source, *, window: Window | None = None,
+            pipeline_run_id: str | None = None) -> Result:
+        """Extract one window (from the watermark, or the given one for a replay)."""
+        began = self._monotonic()
+        result = Result(contract.name, "FAILED")
+        for retry in range(self.retries + 1):
+            try:
+                if window is None:
+                    window = plan_window(self.metadata.watermark(contract.source_system, contract.source_entity),
+                                         source.now(), self.overlap)
+                    if window is None:
+                        result.status = "SKIPPED"
+                        break
+                result.attempts += 1
+                self._attempt(contract, source, window, pipeline_run_id, result)
+                break
+            except RETRYABLE as err:
+                if retry == self.retries:
+                    raise
+                delay = backoff(retry)
+                log.warning("%s: connection error (%s); retry %d/%d in %.1fs",
+                            contract.name, err, retry + 1, self.retries, delay)
+                self._sleep(delay)
+        result.duration_s = round(self._monotonic() - began, 3)
+        log.info(json.dumps({"event": "bronze_batch", **{k: v for k, v in asdict(result).items() if k != "files"}},
+                            separators=(",", ":")))
+        return result
+
+    def _attempt(self, contract: Contract, source: Source, window: Window,
+                 pipeline_run_id: str | None, result: Result) -> None:
+        spec = BatchSpec(batch_id(contract.source_system, contract.source_entity, window),
+                         contract.source_system, contract.source_entity, window.start, window.end)
+        result.batch_id, result.window_start, result.window_end = spec.batch_id, _iso(window.start), _iso(window.end)
+        started = self.metadata.start(spec, contract_version=contract.version, pipeline_run_id=pipeline_run_id)
+        try:
+            writer = BatchWriter(self.objects, contract, spec.batch_id, started.ingested_at)
+            writer.reset_staging()
+            for chunk in source.read(window, self.chunk_size):
+                writer.stage(chunk)
+            files = writer.publish()
+            self.metadata.commit(spec, row_count=writer.rows, files=files, bytes_written=writer.bytes)
+        except BaseException as err:
+            # Includes KeyboardInterrupt. A hard kill skips this, which is also safe: the batch
+            # stays RUNNING (never COMMITTED) and the watermark does not move.
+            try:
+                self.metadata.fail(spec, f"{type(err).__name__}: {err}")
+            except Exception:  # noqa: BLE001 - the original error matters more
+                log.exception("%s: could not record the failure of batch %s", contract.name, spec.batch_id)
+            raise
+        result.status, result.rows, result.bytes, result.files = "COMMITTED", writer.rows, writer.bytes, files
+        result.lag_s = round((datetime.now(UTC) - window.end).total_seconds(), 3)
+
+
+def _as_utc(value: datetime) -> datetime:
+    """The same instant in UTC; a naive datetime is refused rather than guessed."""
+    if value.tzinfo is None:
+        raise ValueError(f"{value!r} has no time zone")
+    return value.astimezone(UTC)
+
+
+def _iso(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _parse_instant(text: str) -> datetime:
+    value = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        raise argparse.ArgumentTypeError(f"{text!r} needs a time zone, e.g. 2026-12-01T00:00:00Z")
+    return value.astimezone(UTC)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="ingestion.extract", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("contracts", nargs="*", help="contract names, e.g. crm.customers")
+    parser.add_argument("--all", action="store_true", help="every contract in contracts/")
+    parser.add_argument("--window-start", type=_parse_instant, help="replay: window start (inclusive)")
+    parser.add_argument("--window-end", type=_parse_instant, help="replay: window end (exclusive)")
+    parser.add_argument("--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE, help="rows per Parquet file")
+    parser.add_argument("--overlap-minutes", type=float, default=DEFAULT_OVERLAP.total_seconds() / 60)
+    parser.add_argument("--pipeline-run-id", help="the orchestrator's run id, stored with the batch")
+    args = parser.parse_args(argv)
+
+    if args.all == bool(args.contracts):
+        parser.error("name the contracts to extract, or pass --all")
+    if (args.window_start is None) != (args.window_end is None):
+        parser.error("--window-start and --window-end go together")
+    replay = None
+    if args.window_start is not None:
+        if args.window_start >= args.window_end:
+            parser.error("--window-start must be before --window-end")
+        replay = Window(args.window_start, args.window_end)
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s",
+                        stream=sys.stderr)
+    sources.load_env()
+    try:
+        names = contracts.available() if args.all else args.contracts
+        loaded = [contracts.load(name) for name in names]
+        objects = S3ObjectStore.bronze_from_env()
+        metadata = MetadataStore()
+    except (contracts.ContractError, sources.ConfigError, psycopg.Error, RuntimeError) as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 1
+
+    failed = False
+    with metadata:
+        extractor = Extractor(metadata, objects, chunk_size=args.chunk_size,
+                              overlap=timedelta(minutes=args.overlap_minutes))
+        for contract in loaded:
+            source = sources.for_contract(contract)
+            try:
+                result = extractor.run(contract, source, window=replay, pipeline_run_id=args.pipeline_run_id)
+            except Exception as err:  # noqa: BLE001 - report it and go on with the next contract
+                log.exception("%s: extraction failed", contract.name)
+                result = Result(contract.name, "FAILED", error=f"{type(err).__name__}: {err}")
+                failed = True
+            finally:
+                if isinstance(source, sources.MongoSource):
+                    source.close()
+            print(result.json(), flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
