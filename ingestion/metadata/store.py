@@ -94,11 +94,13 @@ class MetadataStore:
     def watermark(self, source_system: str, source_entity: str) -> datetime | None:
         row = self._conn.execute(
             "SELECT last_watermark FROM ingestion_watermarks WHERE source_system = %s AND source_entity = %s",
-            (source_system, source_entity)).fetchone()
+            (source_system, source_entity),
+        ).fetchone()
         return row[0] if row else None
 
-    def advance_watermark(self, source_system: str, source_entity: str,
-                          window_start: datetime, window_end: datetime) -> bool:
+    def advance_watermark(
+        self, source_system: str, source_entity: str, window_start: datetime, window_end: datetime
+    ) -> bool:
         """Move the watermark to ``window_end`` if the window joins up with it; returns whether it moved.
 
         * No watermark yet: only a window from :data:`HISTORY_START` creates one.
@@ -114,21 +116,28 @@ class MetadataStore:
                    SET last_watermark = %(end)s, updated_at = now()
                  WHERE source_system = %(system)s AND source_entity = %(entity)s
                    AND last_watermark >= %(start)s AND last_watermark < %(end)s
-                """, {"system": source_system, "entity": source_entity,
-                      "start": window_start, "end": window_end}).rowcount
+                """,
+                {"system": source_system, "entity": source_entity, "start": window_start, "end": window_end},
+            ).rowcount
             if moved or window_start > HISTORY_START:
                 return bool(moved)
-            return self._conn.execute(
-                """
+            return (
+                self._conn.execute(
+                    """
                 INSERT INTO ingestion_watermarks (source_system, source_entity, last_watermark)
                 VALUES (%s, %s, %s)
                 ON CONFLICT (source_system, source_entity) DO NOTHING
-                """, (source_system, source_entity, window_end)).rowcount == 1
+                """,
+                    (source_system, source_entity, window_end),
+                ).rowcount
+                == 1
+            )
 
     # ------------------------------------------------------------ batch runs
 
-    def start(self, spec: BatchSpec, *, contract_version: int | None = None,
-              pipeline_run_id: str | None = None) -> BatchStart:
+    def start(
+        self, spec: BatchSpec, *, contract_version: int | None = None, pipeline_run_id: str | None = None
+    ) -> BatchStart:
         """Register (or re-register) the batch as RUNNING.
 
         Re-running the same window is normal (§5.1): the batch id is the same, so the row is
@@ -148,8 +157,17 @@ class MetadataStore:
                        contract_version = EXCLUDED.contract_version,
                        pipeline_run_id = COALESCE(EXCLUDED.pipeline_run_id, b.pipeline_run_id)
                 RETURNING attempt, ingested_at
-                """, (spec.batch_id, spec.source_system, spec.source_entity, spec.window_start,
-                      spec.window_end, contract_version, pipeline_run_id)).fetchone()
+                """,
+                (
+                    spec.batch_id,
+                    spec.source_system,
+                    spec.source_entity,
+                    spec.window_start,
+                    spec.window_end,
+                    contract_version,
+                    pipeline_run_id,
+                ),
+            ).fetchone()
         return BatchStart(attempt=int(row[0]), ingested_at=row[1])
 
     def commit(self, spec: BatchSpec, *, row_count: int, files: list[str], bytes_written: int = 0) -> None:
@@ -161,7 +179,9 @@ class MetadataStore:
                    SET status = 'COMMITTED', finished_at = now(), row_count = %s, bytes = %s,
                        files = %s, error = NULL
                  WHERE batch_id = %s AND status = 'RUNNING'
-                """, (row_count, bytes_written, psycopg.types.json.Jsonb(files), spec.batch_id)).rowcount
+                """,
+                (row_count, bytes_written, psycopg.types.json.Jsonb(files), spec.batch_id),
+            ).rowcount
             if updated != 1:
                 raise RuntimeError(f"batch {spec.batch_id} is not RUNNING; refusing to commit it")
             self.advance_watermark(spec.source_system, spec.source_entity, spec.window_start, spec.window_end)
@@ -173,7 +193,9 @@ class MetadataStore:
                 """
                 UPDATE batch_runs SET status = 'FAILED', finished_at = now(), error = %s
                  WHERE batch_id = %s
-                """, (error[:2000], spec.batch_id))
+                """,
+                (error[:2000], spec.batch_id),
+            )
 
     def set_cursor(self, batch_id: str, cursor: str | None) -> None:
         """Store the last page cursor, so a retried run resumes instead of starting over (§5.1)."""
@@ -185,8 +207,7 @@ class MetadataStore:
         return row[0] if row else None
 
     def batch(self, batch_id: str) -> BatchRun | None:
-        row = self._conn.execute(
-            f"SELECT {_BATCH_COLUMNS} FROM batch_runs WHERE batch_id = %s", (batch_id,)).fetchone()
+        row = self._conn.execute(f"SELECT {_BATCH_COLUMNS} FROM batch_runs WHERE batch_id = %s", (batch_id,)).fetchone()
         return BatchRun(*row) if row else None
 
     def committed_batches(self, source_system: str, source_entity: str) -> list[BatchRun]:
@@ -196,13 +217,25 @@ class MetadataStore:
             SELECT {_BATCH_COLUMNS} FROM batch_runs
              WHERE source_system = %s AND source_entity = %s AND status = 'COMMITTED'
              ORDER BY window_start, window_end
-            """, (source_system, source_entity)).fetchall()
+            """,
+            (source_system, source_entity),
+        ).fetchall()
         return [BatchRun(*row) for row in rows]
 
     # ------------------------------------------------------------ DQ results
 
-    def record_dq(self, *, run_id: str, source_system: str, source_entity: str, rule_id: str,
-                  severity: str, passed: int, failed: int, details: dict[str, Any] | None = None) -> None:
+    def record_dq(
+        self,
+        *,
+        run_id: str,
+        source_system: str,
+        source_entity: str,
+        rule_id: str,
+        severity: str,
+        passed: int,
+        failed: int,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         if severity not in ("error", "warn"):
             raise ValueError(f"severity must be 'error' or 'warn', not {severity!r}")
         with self._conn.transaction():
@@ -214,5 +247,15 @@ class MetadataStore:
                 ON CONFLICT (run_id, source_system, source_entity, rule_id) DO UPDATE
                    SET severity = EXCLUDED.severity, passed_count = EXCLUDED.passed_count,
                        failed_count = EXCLUDED.failed_count, details = EXCLUDED.details, checked_at = now()
-                """, (run_id, source_system, source_entity, rule_id, severity, passed, failed,
-                      psycopg.types.json.Jsonb(details) if details is not None else None))
+                """,
+                (
+                    run_id,
+                    source_system,
+                    source_entity,
+                    rule_id,
+                    severity,
+                    passed,
+                    failed,
+                    psycopg.types.json.Jsonb(details) if details is not None else None,
+                ),
+            )

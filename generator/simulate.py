@@ -119,21 +119,30 @@ class Stats:
     def render(self) -> str:
         elapsed = time.monotonic() - self.started
         total = sum(self.actions.values())
-        lines = [f"simulate: {total:,} actions in {elapsed:,.0f} s ({total / max(elapsed, 1e-9):.1f}/s)",
-                 "  actions: " + ", ".join(f"{k} {v:,}" for k, v in self.actions.most_common()),
-                 "  HTTP: " + ", ".join(f"{k} {v:,}" for k, v in sorted(self.statuses.items())),
-                 "  invalid operations rejected as expected: "
-                 + (", ".join(f"{k} {v}" for k, v in self.rejected_as_expected.items()) or "none"),
-                 f"  stale (registry out of date, skipped): {sum(self.stale.values())}",
-                 f"  API-path defects sent: {self.defects}",
-                 f"  unexpected responses: {self.unexpected}",
-                 f"  manifest: {self.manifest}"]
+        lines = [
+            f"simulate: {total:,} actions in {elapsed:,.0f} s ({total / max(elapsed, 1e-9):.1f}/s)",
+            "  actions: " + ", ".join(f"{k} {v:,}" for k, v in self.actions.most_common()),
+            "  HTTP: " + ", ".join(f"{k} {v:,}" for k, v in sorted(self.statuses.items())),
+            "  invalid operations rejected as expected: "
+            + (", ".join(f"{k} {v}" for k, v in self.rejected_as_expected.items()) or "none"),
+            f"  stale (registry out of date, skipped): {sum(self.stale.values())}",
+            f"  API-path defects sent: {self.defects}",
+            f"  unexpected responses: {self.unexpected}",
+            f"  manifest: {self.manifest}",
+        ]
         return "\n".join(lines)
 
 
 class Simulator:
-    def __init__(self, profile: Profile, *, seed: int, urls: ServiceUrls | None = None,
-                 api_key: str | None = None, out=sys.stderr):
+    def __init__(
+        self,
+        profile: Profile,
+        *,
+        seed: int,
+        urls: ServiceUrls | None = None,
+        api_key: str | None = None,
+        out=sys.stderr,
+    ):
         self.profile = profile
         self.rng = random.Random(seed)
         self.seed = seed
@@ -147,18 +156,18 @@ class Simulator:
 
         self.customers = Pool()
         self.dob: dict[int, date | None] = {}
-        self.open_policies: Counter = Counter()          # customer_id -> PENDING/ACTIVE policies
+        self.open_policies: Counter = Counter()  # customer_id -> PENDING/ACTIVE policies
         self.segment: dict[int, str] = {}
         self.policies: dict[int, PolicyState] = {}
         self.pending = Pool()
         self.active = Pool()
-        self.billing: list[tuple[date, int]] = []        # heap of (bill date, policy_id)
-        self.expiring: list[tuple[date, int]] = []       # heap of (end date, policy_id)
-        self.lapsing: list[tuple[date, int]] = []        # heap of (lapse date, policy_id)
+        self.billing: list[tuple[date, int]] = []  # heap of (bill date, policy_id)
+        self.expiring: list[tuple[date, int]] = []  # heap of (end date, policy_id)
+        self.lapsing: list[tuple[date, int]] = []  # heap of (lapse date, policy_id)
         self.payments: dict[int, PaymentState] = {}
         self.unsettled = Pool()
         self.completed: list[int] = []
-        self.claims: dict[str, tuple[str, Decimal, str]] = {}   # claim_id -> (status, amount, claim_type)
+        self.claims: dict[str, tuple[str, Decimal, str]] = {}  # claim_id -> (status, amount, claim_type)
         self.open_claims = Pool()
 
     @staticmethod
@@ -171,29 +180,37 @@ class Simulator:
         """Reads what is open in the source systems (read-only roles)."""
         with CUSTOMER_DB.connect("extract") as conn:
             for customer_id, dob in conn.execute(
-                    "SELECT customer_id, date_of_birth FROM customers WHERE deleted_at IS NULL"):
+                "SELECT customer_id, date_of_birth FROM customers WHERE deleted_at IS NULL"
+            ):
                 self.customers.add(customer_id)
                 self.dob[customer_id] = dob
         with POLICY_DB.connect("extract") as conn:
-            rows = conn.execute("SELECT policy_id, customer_id, policy_type, billing_frequency, premium_amount, "
-                                "start_date, end_date, status FROM policies "
-                                "WHERE status IN ('PENDING', 'ACTIVE') AND end_date >= start_date").fetchall()
+            rows = conn.execute(
+                "SELECT policy_id, customer_id, policy_type, billing_frequency, premium_amount, "
+                "start_date, end_date, status FROM policies "
+                "WHERE status IN ('PENDING', 'ACTIVE') AND end_date >= start_date"
+            ).fetchall()
         for policy_id, customer_id, ptype, freq, premium, start, end, status in rows:
             self.policies[policy_id] = PolicyState(customer_id, ptype, freq, premium, start, end, status)
             self.open_policies[customer_id] += 1
         with PAYMENT_DB.connect("extract") as conn:
             last_due = dict(conn.execute("SELECT policy_id, max(due_date) FROM payments GROUP BY policy_id"))
             for payment_id, policy_id, customer_id, due, status in conn.execute(
-                    "SELECT payment_id, policy_id, customer_id, due_date, status FROM payments "
-                    "WHERE status IN ('PENDING', 'FAILED')"):
+                "SELECT payment_id, policy_id, customer_id, due_date, status FROM payments "
+                "WHERE status IN ('PENDING', 'FAILED')"
+            ):
                 self.payments[payment_id] = PaymentState(policy_id, customer_id, due, status)
                 self.unsettled.add(payment_id)
-                if status == "FAILED":                       # unpaid: lapses unless collected in time
+                if status == "FAILED":  # unpaid: lapses unless collected in time
                     lapse_on = due + timedelta(days=self.profile.payments.lapse_after_days)
                     heapq.heappush(self.lapsing, (lapse_on, policy_id))
-            self.completed = [r[0] for r in conn.execute(
-                "SELECT payment_id FROM payments WHERE status = 'COMPLETED' ORDER BY payment_date DESC LIMIT %s",
-                (RECENT_COMPLETED,))]
+            self.completed = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT payment_id FROM payments WHERE status = 'COMPLETED' ORDER BY payment_date DESC LIMIT %s",
+                    (RECENT_COMPLETED,),
+                )
+            ]
         for policy_id, state in self.policies.items():
             if state.status == "PENDING":
                 self.pending.add(policy_id)
@@ -203,13 +220,17 @@ class Simulator:
                 self._track_active(policy_id)
         with mongo_client("extract") as client:
             for doc in client[CLAIMS_DB]["claims"].find(
-                    {"status": {"$in": ["SUBMITTED", "UNDER_REVIEW", "APPROVED"]}},
-                    {"_id": 0, "claim_id": 1, "status": 1, "claim_amount": 1, "claim_type": 1}):
+                {"status": {"$in": ["SUBMITTED", "UNDER_REVIEW", "APPROVED"]}},
+                {"_id": 0, "claim_id": 1, "status": 1, "claim_amount": 1, "claim_type": 1},
+            ):
                 self.claims[doc["claim_id"]] = (doc["status"], doc["claim_amount"].to_decimal(), doc["claim_type"])
                 self.open_claims.add(doc["claim_id"])
-        print(f"simulate: loaded {len(self.customers):,} customers, {len(self.pending):,} pending and "
-              f"{len(self.active):,} active policies, {len(self.unsettled):,} unsettled payments, "
-              f"{len(self.open_claims):,} open claims", file=self.out)
+        print(
+            f"simulate: loaded {len(self.customers):,} customers, {len(self.pending):,} pending and "
+            f"{len(self.active):,} active policies, {len(self.unsettled):,} unsettled payments, "
+            f"{len(self.open_claims):,} open claims",
+            file=self.out,
+        )
 
     def _after(self, state: PolicyState, due: date) -> date:
         return add_months(due, 12 // PERIODS_PER_YEAR[state.billing_frequency])
@@ -242,9 +263,10 @@ class Simulator:
         next_at = time.monotonic()
         deadline = next_at + duration if duration else None
         try:
-            while (actions is None or sum(self.stats.actions.values()) < actions) and \
-                    (deadline is None or time.monotonic() < deadline):
-                for _ in range(8):                               # retry with another action if idle
+            while (actions is None or sum(self.stats.actions.values()) < actions) and (
+                deadline is None or time.monotonic() < deadline
+            ):
+                for _ in range(8):  # retry with another action if idle
                     name = names[min(self._bisect(cumulative, self.rng.random() * total), len(names) - 1)]
                     if getattr(self, f"_do_{name}")():
                         self.stats.actions[name] += 1
@@ -256,7 +278,7 @@ class Simulator:
                 if delay > 0:
                     time.sleep(delay)
                 else:
-                    next_at = time.monotonic()                   # behind schedule: don't burst
+                    next_at = time.monotonic()  # behind schedule: don't burst
         except KeyboardInterrupt:
             print(file=self.out)
         finally:
@@ -277,8 +299,9 @@ class Simulator:
 
     # ---------------------------------------------------------------- HTTP
 
-    def _call(self, method: str, url: str, *, json: dict | None = None, expect: tuple[int, ...] = (200, 201, 204),
-              action: str) -> httpx.Response | None:
+    def _call(
+        self, method: str, url: str, *, json: dict | None = None, expect: tuple[int, ...] = (200, 201, 204), action: str
+    ) -> httpx.Response | None:
         try:
             response = self.http.request(method, url, json=json)
         except httpx.HTTPError as exc:
@@ -288,7 +311,7 @@ class Simulator:
         if response.status_code in expect:
             return response
         if response.status_code in (404, 409):
-            self.stats.stale[action] += 1                       # someone else changed it; not a fault
+            self.stats.stale[action] += 1  # someone else changed it; not a fault
             return None
         self._unexpected(action, f"{method} {url} -> {response.status_code} {response.text[:300]}")
         return None
@@ -311,8 +334,9 @@ class Simulator:
     def _record_defect(self, defect: str | None, customer_id: int, email: str) -> None:
         if defect:
             expected = {"email_invalid": "quarantined: CUS-002", "email_case_or_whitespace": "normalized in Silver"}
-            self.manifest.defects([Defect(defect, "customer", str(customer_id), "email", email, expected[defect])],
-                                  path="api")
+            self.manifest.defects(
+                [Defect(defect, "customer", str(customer_id), "email", email, expected[defect])], path="api"
+            )
             self.stats.defects += 1
 
     def _do_sign_up(self) -> bool:
@@ -320,10 +344,17 @@ class Simulator:
         index = self.seed * 1_000_000 + self._signups
         c = self._builder.customer(random.Random(f"{self.seed}:signup:{index}"), random.Random(0), index)
         email, defect = self._email(c.email)
-        body = {"firstName": c.first_name, "lastName": c.last_name, "email": email, "phone": c.phone,
-                "dateOfBirth": c.date_of_birth.isoformat() if c.date_of_birth else None,
-                "addressLine": c.address_line, "city": c.city, "countryCode": c.country_code,
-                "registrationDate": self.today().isoformat()}
+        body = {
+            "firstName": c.first_name,
+            "lastName": c.last_name,
+            "email": email,
+            "phone": c.phone,
+            "dateOfBirth": c.date_of_birth.isoformat() if c.date_of_birth else None,
+            "addressLine": c.address_line,
+            "city": c.city,
+            "countryCode": c.country_code,
+            "registrationDate": self.today().isoformat(),
+        }
         response = self._call("POST", f"{self.urls.customer}/v1/customers", json=body, expect=(201,), action="sign_up")
         if response is None:
             return True
@@ -331,7 +362,7 @@ class Simulator:
         self.customers.add(customer_id)
         self.dob[customer_id] = c.date_of_birth
         self._record_defect(defect, customer_id, email)
-        self._sell(customer_id)                                  # a new customer buys a first policy
+        self._sell(customer_id)  # a new customer buys a first policy
         return True
 
     def _do_update_customer(self) -> bool:
@@ -348,8 +379,16 @@ class Simulator:
             body = {"email": email}
         else:
             body = {"phone": fresh.phone or "+1 555 0100"}
-        if self._call("PATCH", f"{self.urls.customer}/v1/customers/{customer_id}", json=body, expect=(200,),
-                      action="update_customer") is not None:
+        if (
+            self._call(
+                "PATCH",
+                f"{self.urls.customer}/v1/customers/{customer_id}",
+                json=body,
+                expect=(200,),
+                action="update_customer",
+            )
+            is not None
+        ):
             self._record_defect(defect, customer_id, email or "")
         return True
 
@@ -358,9 +397,13 @@ class Simulator:
             customer_id = self.customers.choice(self.rng)
             if customer_id is None:
                 return False
-            if self.open_policies[customer_id] == 0:            # only customers with nothing in force
-                self._call("DELETE", f"{self.urls.customer}/v1/customers/{customer_id}", expect=(204,),
-                           action="delete_customer")
+            if self.open_policies[customer_id] == 0:  # only customers with nothing in force
+                self._call(
+                    "DELETE",
+                    f"{self.urls.customer}/v1/customers/{customer_id}",
+                    expect=(204,),
+                    action="delete_customer",
+                )
                 self.customers.discard(customer_id)
                 return True
         return False
@@ -375,8 +418,14 @@ class Simulator:
         age = (start - dob).days / DAYS_PER_YEAR if dob else 40.0
         premium = money(p.annual_premium[ptype].sample(self.rng) * p.multiplier(ptype, age) / PERIODS_PER_YEAR[freq])
         end = add_months(start, p.term_months) - timedelta(days=1)
-        body = {"customerId": customer_id, "policyType": ptype, "premiumAmount": str(premium),
-                "billingFrequency": freq, "startDate": start.isoformat(), "endDate": end.isoformat()}
+        body = {
+            "customerId": customer_id,
+            "policyType": ptype,
+            "premiumAmount": str(premium),
+            "billingFrequency": freq,
+            "startDate": start.isoformat(),
+            "endDate": end.isoformat(),
+        }
         response = self._call("POST", f"{self.urls.policy}/v1/policies", json=body, expect=(201,), action="sell_policy")
         if response is not None:
             policy_id = response.json()["policyId"]
@@ -400,8 +449,15 @@ class Simulator:
             state = self.policies[policy_id]
             if state.start <= today:
                 self.pending.discard(policy_id)
-                if self._call("POST", f"{self.urls.policy}/v1/policies/{policy_id}/activate", expect=(200,),
-                              action="activate_policy") is not None:
+                if (
+                    self._call(
+                        "POST",
+                        f"{self.urls.policy}/v1/policies/{policy_id}/activate",
+                        expect=(200,),
+                        action="activate_policy",
+                    )
+                    is not None
+                ):
                     state.status, state.next_due = "ACTIVE", state.start
                     self._track_active(policy_id)
                 return True
@@ -447,10 +503,15 @@ class Simulator:
             if state.status != "ACTIVE" or state.next_due is None or state.next_due > state.end:
                 continue
             due = state.next_due
-            body = {"policyId": policy_id, "customerId": state.customer_id, "amount": str(state.premium),
-                    "dueDate": due.isoformat()}
-            response = self._call("POST", f"{self.urls.payment}/v1/payments", json=body, expect=(201,),
-                                  action="bill_payment")
+            body = {
+                "policyId": policy_id,
+                "customerId": state.customer_id,
+                "amount": str(state.premium),
+                "dueDate": due.isoformat(),
+            }
+            response = self._call(
+                "POST", f"{self.urls.payment}/v1/payments", json=body, expect=(201,), action="bill_payment"
+            )
             state.next_due = self._after(state, due)
             self._schedule_billing(policy_id)
             if response is not None:
@@ -469,26 +530,49 @@ class Simulator:
                 return False
             pay = self.payments[payment_id]
             if pay.due - timedelta(days=p.paid_days_before_due.maximum) > today:
-                continue                                         # too early to pay
+                continue  # too early to pay
             segment = p.segment(self.segment.setdefault(pay.customer_id, p.segment_mix.sample(self.rng)))
             u = self.rng.random()
-            if u < segment.default_prob:                         # never pays: fails, then the policy lapses
+            if u < segment.default_prob:  # never pays: fails, then the policy lapses
                 self.unsettled.discard(payment_id)
                 if pay.status == "PENDING":
-                    self._call("POST", f"{self.urls.payment}/v1/payments/{payment_id}/fail", expect=(200,),
-                               action="settle_payment")
+                    self._call(
+                        "POST",
+                        f"{self.urls.payment}/v1/payments/{payment_id}/fail",
+                        expect=(200,),
+                        action="settle_payment",
+                    )
                 heapq.heappush(self.lapsing, (pay.due + timedelta(days=p.lapse_after_days), pay.policy_id))
                 return True
-            if u < segment.default_prob + segment.late_prob and pay.status == "PENDING" and pay.due <= today \
-                    and self.rng.random() < p.failed_attempt_given_late:
-                if self._call("POST", f"{self.urls.payment}/v1/payments/{payment_id}/fail", expect=(200,),
-                              action="settle_payment") is not None:
+            if (
+                u < segment.default_prob + segment.late_prob
+                and pay.status == "PENDING"
+                and pay.due <= today
+                and self.rng.random() < p.failed_attempt_given_late
+            ):
+                if (
+                    self._call(
+                        "POST",
+                        f"{self.urls.payment}/v1/payments/{payment_id}/fail",
+                        expect=(200,),
+                        action="settle_payment",
+                    )
+                    is not None
+                ):
                     pay.status = "FAILED"
                 return True
             body = {"method": p.method_mix.sample(self.rng)}
             self.unsettled.discard(payment_id)
-            if self._call("POST", f"{self.urls.payment}/v1/payments/{payment_id}/complete", json=body,
-                          expect=(200,), action="settle_payment") is not None:
+            if (
+                self._call(
+                    "POST",
+                    f"{self.urls.payment}/v1/payments/{payment_id}/complete",
+                    json=body,
+                    expect=(200,),
+                    action="settle_payment",
+                )
+                is not None
+            ):
                 self.completed.append(payment_id)
                 del self.completed[:-RECENT_COMPLETED]
             return True
@@ -498,8 +582,9 @@ class Simulator:
         if not self.completed:
             return False
         payment_id = self.completed.pop(self.rng.randrange(len(self.completed)))
-        self._call("POST", f"{self.urls.payment}/v1/payments/{payment_id}/refund", expect=(200,),
-                   action="refund_payment")
+        self._call(
+            "POST", f"{self.urls.payment}/v1/payments/{payment_id}/refund", expect=(200,), action="refund_payment"
+        )
         return True
 
     # ---------------------------------------------------------------- claims
@@ -514,11 +599,21 @@ class Simulator:
         incident = max(today - timedelta(days=round(c.filing_delay_days.sample(self.rng))), state.start)
         claim_type = c.type_mix[state.policy_type].sample(self.rng)
         amount = money(c.amount_by_type[claim_type].sample(self.rng))
-        documents = [{"type": kind, "uri": f"https://documents.nexus-insurance.example/upload/{self.rng.getrandbits(64):016x}.pdf"}
-                     for kind in (self.rng.choice(c.document_types)
-                                  for _ in range(c.documents_per_claim.sample(self.rng)))]
-        body = {"customerId": state.customer_id, "policyId": policy_id, "claimType": claim_type,
-                "incidentDate": incident.isoformat(), "claimAmount": str(amount), "documents": documents}
+        documents = [
+            {
+                "type": kind,
+                "uri": f"https://documents.nexus-insurance.example/upload/{self.rng.getrandbits(64):016x}.pdf",
+            }
+            for kind in (self.rng.choice(c.document_types) for _ in range(c.documents_per_claim.sample(self.rng)))
+        ]
+        body = {
+            "customerId": state.customer_id,
+            "policyId": policy_id,
+            "claimType": claim_type,
+            "incidentDate": incident.isoformat(),
+            "claimAmount": str(amount),
+            "documents": documents,
+        }
         response = self._call("POST", f"{self.urls.claims}/v1/claims", json=body, expect=(201,), action="file_claim")
         if response is not None:
             claim_id = response.json()["claimId"]
@@ -535,12 +630,28 @@ class Simulator:
         url = f"{self.urls.claims}/v1/claims/{claim_id}"
         if status == "SUBMITTED":
             adjuster_id, name = self.rng.choice(self._builder.adjusters)
-            nxt, response = "UNDER_REVIEW", self._call("POST", f"{url}/review", json={
-                "adjusterId": adjuster_id, "adjusterName": name}, expect=(200,), action="advance_claim")
+            nxt, response = (
+                "UNDER_REVIEW",
+                self._call(
+                    "POST",
+                    f"{url}/review",
+                    json={"adjusterId": adjuster_id, "adjusterName": name},
+                    expect=(200,),
+                    action="advance_claim",
+                ),
+            )
         elif status == "UNDER_REVIEW" and self.rng.random() < c.approval_rate.get(claim_type, 0.8):
             approved = min(money(float(amount) * c.approved_ratio.sample(self.rng)), amount)
-            nxt, response = "APPROVED", self._call("POST", f"{url}/approve", json={"approvedAmount": str(approved)},
-                                                   expect=(200,), action="advance_claim")
+            nxt, response = (
+                "APPROVED",
+                self._call(
+                    "POST",
+                    f"{url}/approve",
+                    json={"approvedAmount": str(approved)},
+                    expect=(200,),
+                    action="advance_claim",
+                ),
+            )
         elif status == "UNDER_REVIEW":
             nxt, response = "REJECTED", self._call("POST", f"{url}/reject", expect=(200,), action="advance_claim")
         else:
@@ -559,22 +670,50 @@ class Simulator:
         options = []
         if self.completed:
             payment_id = self.rng.choice(self.completed)
-            options.append(("complete_twice", "POST", f"{self.urls.payment}/v1/payments/{payment_id}/complete",
-                            {"method": "CARD"}, 409))
+            options.append(
+                (
+                    "complete_twice",
+                    "POST",
+                    f"{self.urls.payment}/v1/payments/{payment_id}/complete",
+                    {"method": "CARD"},
+                    409,
+                )
+            )
         if self.active:
             policy_id = self.active.choice(self.rng)
-            options.append(("activate_active_policy", "POST",
-                            f"{self.urls.policy}/v1/policies/{policy_id}/activate", None, 409))
+            options.append(
+                ("activate_active_policy", "POST", f"{self.urls.policy}/v1/policies/{policy_id}/activate", None, 409)
+            )
         under_review = [cid for cid in self.open_claims._items[:200] if self.claims[cid][0] == "UNDER_REVIEW"]
         if under_review:
             claim_id = self.rng.choice(under_review)
             over = self.claims[claim_id][1] * Decimal("1.5")
-            options.append(("approve_over_claim_amount", "POST", f"{self.urls.claims}/v1/claims/{claim_id}/approve",
-                            {"approvedAmount": str(over.quantize(Decimal('0.01')))}, 422))
+            options.append(
+                (
+                    "approve_over_claim_amount",
+                    "POST",
+                    f"{self.urls.claims}/v1/claims/{claim_id}/approve",
+                    {"approvedAmount": str(over.quantize(Decimal("0.01")))},
+                    422,
+                )
+            )
         today = self.today()
-        options.append(("policy_ends_before_start", "POST", f"{self.urls.policy}/v1/policies",
-                        {"customerId": 1, "policyType": "AUTO", "premiumAmount": "10.00", "billingFrequency": "ANNUAL",
-                         "startDate": today.isoformat(), "endDate": (today - timedelta(days=1)).isoformat()}, 400))
+        options.append(
+            (
+                "policy_ends_before_start",
+                "POST",
+                f"{self.urls.policy}/v1/policies",
+                {
+                    "customerId": 1,
+                    "policyType": "AUTO",
+                    "premiumAmount": "10.00",
+                    "billingFrequency": "ANNUAL",
+                    "startDate": today.isoformat(),
+                    "endDate": (today - timedelta(days=1)).isoformat(),
+                },
+                400,
+            )
+        )
         name, method, url, body, expected = self.rng.choice(options)
         try:
             response = self.http.request(method, url, json=body)
@@ -585,6 +724,7 @@ class Simulator:
         if response.status_code == expected:
             self.stats.rejected_as_expected[name] += 1
         else:
-            self._unexpected("invalid_operation", f"{name}: expected {expected}, got {response.status_code} "
-                                                  f"{response.text[:300]}")
+            self._unexpected(
+                "invalid_operation", f"{name}: expected {expected}, got {response.status_code} {response.text[:300]}"
+            )
         return True

@@ -74,8 +74,8 @@ def _utc(value: datetime) -> datetime:
 
 @dataclass(frozen=True)
 class PostgresSettings:
-    env: str            # .env prefix: CRM, POLICY, PAYMENT
-    role_prefix: str    # crm, policy, payment
+    env: str  # .env prefix: CRM, POLICY, PAYMENT
+    role_prefix: str  # crm, policy, payment
     dbname: str
     default_port: int
 
@@ -97,9 +97,12 @@ class PostgresSource:
         return psycopg.connect(
             host=os.environ.get(f"{s.env}_DB_HOST", DEFAULT_HOST),
             port=int(os.environ.get(f"{s.env}_DB_HOST_PORT", s.default_port)),
-            dbname=s.dbname, user=f"{s.role_prefix}_extract",
+            dbname=s.dbname,
+            user=f"{s.role_prefix}_extract",
             password=_require(f"{s.env}_DB_EXTRACT_PASSWORD"),
-            autocommit=autocommit, connect_timeout=5, application_name="edl-bronze-extractor",
+            autocommit=autocommit,
+            connect_timeout=5,
+            application_name="edl-bronze-extractor",
         )
 
     def now(self) -> datetime:
@@ -145,9 +148,13 @@ class MongoSource:
             self._client = MongoClient(
                 host=os.environ.get("CLAIMS_DB_HOST", DEFAULT_HOST),
                 port=int(os.environ.get("CLAIMS_DB_HOST_PORT", 27017)),
-                username="claims_extract", password=_require("CLAIMS_DB_EXTRACT_PASSWORD"),
-                authSource=self.DATABASE, directConnection=True, tz_aware=True,
-                serverSelectionTimeoutMS=5000, appname="edl-bronze-extractor",
+                username="claims_extract",
+                password=_require("CLAIMS_DB_EXTRACT_PASSWORD"),
+                authSource=self.DATABASE,
+                directConnection=True,
+                tz_aware=True,
+                serverSelectionTimeoutMS=5000,
+                appname="edl-bronze-extractor",
             )
         return self._client
 
@@ -161,10 +168,12 @@ class MongoSource:
 
     def read(self, window: Window, chunk_size: int) -> Iterator[list[dict[str, Any]]]:
         c = self.contract
-        cursor = (self.client[self.DATABASE][c.source_entity]
-                  .find({c.watermark: {"$gte": window.start, "$lt": window.end}})
-                  .sort([(c.watermark, ASCENDING), *[(key, ASCENDING) for key in c.primary_key]])
-                  .batch_size(chunk_size))
+        cursor = (
+            self.client[self.DATABASE][c.source_entity]
+            .find({c.watermark: {"$gte": window.start, "$lt": window.end}})
+            .sort([(c.watermark, ASCENDING), *[(key, ASCENDING) for key in c.primary_key]])
+            .batch_size(chunk_size)
+        )
         try:
             chunk: list[dict[str, Any]] = []
             for document in cursor:

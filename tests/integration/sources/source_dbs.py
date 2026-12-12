@@ -24,26 +24,30 @@ HOST = "127.0.0.1"
 
 @dataclass(frozen=True)
 class PgSource:
-    prefix: str        # role prefix: <prefix>_owner, <prefix>_app, <prefix>_extract
-    env: str           # .env prefix: <env>_DB_HOST_PORT, <env>_DB_<ROLE>_PASSWORD
+    prefix: str  # role prefix: <prefix>_owner, <prefix>_app, <prefix>_extract
+    env: str  # .env prefix: <env>_DB_HOST_PORT, <env>_DB_<ROLE>_PASSWORD
     dbname: str
     default_port: int
-    cdc: bool          # captured by Debezium from M4, so wal_level must be logical
+    cdc: bool  # captured by Debezium from M4, so wal_level must be logical
 
     def connect(self, role: str, *, dbname: str | None = None, autocommit: bool = True) -> psycopg.Connection:
         password = os.environ.get(f"{self.env}_DB_{role.upper()}_PASSWORD")
         if not password:
             pytest.fail(f"{self.env}_DB_{role.upper()}_PASSWORD not set in .env")
         return psycopg.connect(
-            host=HOST, port=int(os.environ.get(f"{self.env}_DB_HOST_PORT", self.default_port)),
-            dbname=dbname or self.dbname, user=f"{self.prefix}_{role}", password=password,
-            autocommit=autocommit, connect_timeout=5,
+            host=HOST,
+            port=int(os.environ.get(f"{self.env}_DB_HOST_PORT", self.default_port)),
+            dbname=dbname or self.dbname,
+            user=f"{self.prefix}_{role}",
+            password=password,
+            autocommit=autocommit,
+            connect_timeout=5,
         )
 
 
 PG_SOURCES = [
     PgSource("crm", "CRM", "crm_db", 5433, cdc=False),
-    PgSource("policy", "POLICY", "policy_db", 5434, cdc=True),     # outbox CDC (§5)
+    PgSource("policy", "POLICY", "policy_db", 5434, cdc=True),  # outbox CDC (§5)
     PgSource("payment", "PAYMENT", "payment_db", 5435, cdc=True),  # table CDC (§4.4)
 ]
 

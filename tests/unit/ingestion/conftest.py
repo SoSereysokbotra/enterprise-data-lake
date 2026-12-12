@@ -11,7 +11,7 @@ class MemoryObjectStore:
     def __init__(self, bucket: str = "bronze") -> None:
         self.bucket = bucket
         self.objects: dict[str, bytes] = {}
-        self.fail_on_copy: str | None = None   # raise when copying to a key containing this
+        self.fail_on_copy: str | None = None  # raise when copying to a key containing this
 
     def put(self, key: str, data: bytes) -> None:
         self.objects[key] = bytes(data)

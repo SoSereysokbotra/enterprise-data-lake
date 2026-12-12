@@ -52,6 +52,7 @@ DEFECT_EXPECTATIONS = {
 
 # ---------------------------------------------------------------- records
 
+
 @dataclass(slots=True)
 class Customer:
     customer_id: int
@@ -103,7 +104,7 @@ class Payment:
 
 @dataclass(slots=True)
 class Claim:
-    object_id: bytes            # 12-byte MongoDB ObjectId; its timestamp is filed_at
+    object_id: bytes  # 12-byte MongoDB ObjectId; its timestamp is filed_at
     claim_id: str
     customer_id: int
     policy_id: int
@@ -174,6 +175,7 @@ class CountingIds:
 
 # ---------------------------------------------------------------- builder
 
+
 class WorldBuilder:
     def __init__(self, profile: Profile, *, seed: int, as_of: date, ids: IdSource):
         self.profile = profile
@@ -229,8 +231,20 @@ class WorldBuilder:
             updated = created + (self.horizon - created) * rng.random()
             updated = _ms(min(updated, self.horizon - timedelta(milliseconds=1)))
 
-        customer = Customer(self.ids.customer_id(), first, last, email, phone, dob, address, city,
-                            country, registration, created, updated)
+        customer = Customer(
+            self.ids.customer_id(),
+            first,
+            last,
+            email,
+            phone,
+            dob,
+            address,
+            city,
+            country,
+            registration,
+            created,
+            updated,
+        )
         self._customer_defects(customer, defect_rng)
         return customer
 
@@ -277,8 +291,19 @@ class WorldBuilder:
             premium = money(base_annual * p.multiplier(policy_type, age) / periods)
             end = add_months(start, p.term_months) - timedelta(days=1)
             policy_id = self.ids.policy_id()
-            policy = Policy(policy_id, f"POL-{created.year}-{policy_id:06d}", c.customer_id, policy_type,
-                            premium, frequency, start, end, "PENDING", created, created)
+            policy = Policy(
+                policy_id,
+                f"POL-{created.year}-{policy_id:06d}",
+                c.customer_id,
+                policy_type,
+                premium,
+                frequency,
+                start,
+                end,
+                "PENDING",
+                created,
+                created,
+            )
             if defect_rng.random() < self.profile.defects["policy_orphan_customer"]:
                 self._orphans += 1
                 policy.customer_id = ORPHAN_CUSTOMER_ID_BASE + self._orphans
@@ -291,8 +316,9 @@ class WorldBuilder:
             if not renews:
                 return
             # The renewal is sold before the current term ends and starts the day after.
-            created = max(self._time_on(end - timedelta(days=round(p.lead_days.sample(rng))), rng),
-                          created + timedelta(minutes=1))
+            created = max(
+                self._time_on(end - timedelta(days=round(p.lead_days.sample(rng))), rng), created + timedelta(minutes=1)
+            )
             start = end + timedelta(days=1)
 
     def _play_policy(self, b: Bundle, policy: Policy, segment: str, rng: random.Random) -> bool:
@@ -303,12 +329,15 @@ class WorldBuilder:
         p = self.profile.policies
         activated = max(self._time_on(policy.start_date, rng), policy.created_at + timedelta(minutes=5))
         if activated >= self.horizon:
-            return False                                   # still PENDING on the as-of date
+            return False  # still PENDING on the as-of date
 
         # Termination candidates: cancellation (a Poisson event) and lapse (unpaid instalment).
         terminated: tuple[str, datetime] | None = None
-        cancel_after = rng.expovariate(p.cancellation_rate_per_year / DAYS_PER_YEAR) \
-            if p.cancellation_rate_per_year > 0 else math.inf
+        cancel_after = (
+            rng.expovariate(p.cancellation_rate_per_year / DAYS_PER_YEAR)
+            if p.cancellation_rate_per_year > 0
+            else math.inf
+        )
         if cancel_after < (policy.end_date - policy.start_date).days:
             cancel_day = policy.start_date + timedelta(days=math.floor(cancel_after))
             terminated = ("CANCELLED", max(self._time_on(cancel_day, rng), activated + timedelta(minutes=5)))
@@ -336,8 +365,15 @@ class WorldBuilder:
 
     # ---- payments
 
-    def _instalments(self, b: Bundle, policy: Policy, segment_name: str, activated: datetime,
-                     terminated: tuple[str, datetime] | None, rng: random.Random) -> datetime | None:
+    def _instalments(
+        self,
+        b: Bundle,
+        policy: Policy,
+        segment_name: str,
+        activated: datetime,
+        terminated: tuple[str, datetime] | None,
+        rng: random.Random,
+    ) -> datetime | None:
         """Bills and settles the instalments of one term. Returns the lapse time, if any."""
         p = self.profile.payments
         segment = p.segment(segment_name)
@@ -350,11 +386,12 @@ class WorldBuilder:
             k += 1
             if due > policy.end_date or due > stop_day or (lapse_at and due > lapse_at.date()):
                 return lapse_at
-            billed = max(self._time_on(due - timedelta(days=p.billing_lead_days), rng),
-                         activated + timedelta(minutes=1))
+            billed = max(
+                self._time_on(due - timedelta(days=p.billing_lead_days), rng), activated + timedelta(minutes=1)
+            )
             if billed >= self.horizon:
                 return lapse_at
-            events: list[tuple[str, datetime]] = []          # (status, at), in order
+            events: list[tuple[str, datetime]] = []  # (status, at), in order
             method = None
             u = rng.random()
             if u < segment.default_prob:
@@ -380,13 +417,23 @@ class WorldBuilder:
             happened = [e for e in events if e[1] < self.horizon]
             status, updated = happened[-1] if happened else ("PENDING", billed)
             paid = next((at for s, at in happened if s == "COMPLETED"), None)
-            b.payments.append(Payment(policy.policy_id, policy.customer_id, policy.premium_amount, due,
-                                      paid, method if paid else None, status, billed, updated))
+            b.payments.append(
+                Payment(
+                    policy.policy_id,
+                    policy.customer_id,
+                    policy.premium_amount,
+                    due,
+                    paid,
+                    method if paid else None,
+                    status,
+                    billed,
+                    updated,
+                )
+            )
 
     # ---- claims
 
-    def _claims(self, b: Bundle, policy: Policy, activated: datetime, coverage_end: date,
-                rng: random.Random) -> None:
+    def _claims(self, b: Bundle, policy: Policy, activated: datetime, coverage_end: date, rng: random.Random) -> None:
         p = self.profile.claims
         rate = p.frequency_per_policy_year[policy.policy_type]
         if rate <= 0:
@@ -425,13 +472,21 @@ class WorldBuilder:
         status = history[-1][0]
         claim_id = f"CLM-{filed.year}-{self.ids.claim_number(filed.year):06d}"
         claim = Claim(
-            object_id=object_id, claim_id=claim_id, customer_id=policy.customer_id, policy_id=policy.policy_id,
-            claim_type=claim_type, incident_date=incident, filed_at=filed, claim_amount=amount,
+            object_id=object_id,
+            claim_id=claim_id,
+            customer_id=policy.customer_id,
+            policy_id=policy.policy_id,
+            claim_type=claim_type,
+            incident_date=incident,
+            filed_at=filed,
+            claim_amount=amount,
             approved_amount=money(float(amount) * ratio).min(amount) if status in ("APPROVED", "PAID") else None,
-            status=status, status_history=history,
+            status=status,
+            status_history=history,
             adjuster=adjuster if status != "SUBMITTED" else None,
-            documents=[(kind, f"{DOCUMENTS_URL}/{claim_id}/{n}-{kind.lower()}.pdf")
-                       for n, kind in enumerate(kinds, start=1)],
+            documents=[
+                (kind, f"{DOCUMENTS_URL}/{claim_id}/{n}-{kind.lower()}.pdf") for n, kind in enumerate(kinds, start=1)
+            ],
             updated_at=history[-1][1],
         )
         if claim.approved_amount is not None and rng.random() < self.profile.defects["claim_approved_over_amount"]:
@@ -444,13 +499,15 @@ class WorldBuilder:
     def _time_on(self, day: date, rng: random.Random) -> datetime:
         """A business-hours instant on ``day`` (07:00-21:00 UTC), millisecond precision."""
         return datetime.combine(day, time(0), UTC) + timedelta(
-            seconds=rng.randint(7 * 3600, 21 * 3600 - 1), milliseconds=rng.randint(0, 999))
+            seconds=rng.randint(7 * 3600, 21 * 3600 - 1), milliseconds=rng.randint(0, 999)
+        )
 
     def _record(self, defect: str, entity: str, key: int | str, field_name: str, value: str | None) -> None:
         self.defects.append(Defect(defect, entity, str(key), field_name, value, DEFECT_EXPECTATIONS[defect]))
 
 
 # ---------------------------------------------------------------- helpers
+
 
 def add_months(day: date, months: int) -> date:
     """``day`` plus whole months, clamped to the last day of a shorter month."""

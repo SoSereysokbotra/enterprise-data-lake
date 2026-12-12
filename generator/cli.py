@@ -40,34 +40,46 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="generator", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        prog="generator", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     seed = sub.add_parser("seed", help="bulk initial load through the legacy import path (§4.6.8)")
-    seed.add_argument("--size", choices=SIZES, default="small",
-                      help="small: 10k customers, medium: 100k, large: 500k (default: small)")
+    seed.add_argument(
+        "--size",
+        choices=SIZES,
+        default="small",
+        help="small: 10k customers, medium: 100k, large: 500k (default: small)",
+    )
     seed.add_argument("--customers", type=int, help="exact number of customers; overrides --size")
     _common(seed)
     seed.add_argument("--no-defects", action="store_true", help="a clean dataset: every defect rate set to 0")
-    seed.add_argument("--reset", action="store_true",
-                      help="delete all existing rows first (otherwise the databases must be empty)")
+    seed.add_argument(
+        "--reset", action="store_true", help="delete all existing rows first (otherwise the databases must be empty)"
+    )
     seed.set_defaults(handler=_seed)
 
     report = sub.add_parser("report", help="realism check against a profile (§4.6.7)")
     report.add_argument("--profile", default="default")
-    report.add_argument("--as-of", type=date.fromisoformat, default=None,
-                        help="the as-of date the data was generated for (default: today, UTC)")
+    report.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        default=None,
+        help="the as-of date the data was generated for (default: today, UTC)",
+    )
     report.add_argument("--manifest", type=Path, help="also check row counts against this seed manifest")
     report.add_argument("--json", type=Path, help="write the report as JSON to this file")
     report.set_defaults(handler=_report)
 
     inject = sub.add_parser("inject-defects", help="a later legacy batch import with defects (§4.6.6)")
     inject.add_argument("--customers", type=int, default=200, help="customers in the batch (default: 200)")
-    inject.add_argument("--batch", type=int, default=None,
-                        help="batch number, part of the random stream (default: from the clock)")
-    inject.add_argument("--rate", type=float, default=None,
-                        help="use this rate for every defect type instead of the profile's")
+    inject.add_argument(
+        "--batch", type=int, default=None, help="batch number, part of the random stream (default: from the clock)"
+    )
+    inject.add_argument(
+        "--rate", type=float, default=None, help="use this rate for every defect type instead of the profile's"
+    )
     _common(inject)
     inject.set_defaults(handler=_inject)
 
@@ -84,8 +96,12 @@ def _parser() -> argparse.ArgumentParser:
 def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--profile", default="default", help="profile name or YAML path (default: default)")
     p.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"random seed (default: {DEFAULT_SEED})")
-    p.add_argument("--as-of", type=date.fromisoformat, default=None,
-                   help="history ends at 00:00 UTC of this date (default: today, UTC)")
+    p.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        default=None,
+        help="history ends at 00:00 UTC of this date (default: today, UTC)",
+    )
 
 
 def _today() -> date:
@@ -98,6 +114,7 @@ def _progress(done: int, total: int, started: float) -> None:
 
 
 # ---------------------------------------------------------------- seed
+
 
 def _seed(args: argparse.Namespace) -> int:
     from generator.legacy import LegacyWriter, ensure_empty
@@ -117,8 +134,15 @@ def _seed(args: argparse.Namespace) -> int:
             deleted = writer.reset()
             print("reset: deleted " + ", ".join(f"{t} {n:,}" for t, n in deleted.items()), file=sys.stderr)
         ensure_empty(writer.row_counts())
-        manifest = Manifest("seed", path="legacy", profile=profile.name, seed=args.seed, as_of=as_of,
-                            customers=customers, defect_rates=profile.defects)
+        manifest = Manifest(
+            "seed",
+            path="legacy",
+            profile=profile.name,
+            seed=args.seed,
+            as_of=as_of,
+            customers=customers,
+            defect_rates=profile.defects,
+        )
         builder = WorldBuilder(profile, seed=args.seed, as_of=as_of, ids=writer.ids)
         started = time.monotonic()
         for i, bundle in enumerate(builder.bundles(customers), start=1):
@@ -132,13 +156,16 @@ def _seed(args: argparse.Namespace) -> int:
             manifest.written(entity, ranges)
         manifest.close(writer.counts, defects=len(builder.defects))
 
-    print(f"seed: {', '.join(f'{t} {n:,}' for t, n in writer.counts.items())} "
-          f"({len(builder.defects):,} defects) in {time.monotonic() - started:,.0f} s")
+    print(
+        f"seed: {', '.join(f'{t} {n:,}' for t, n in writer.counts.items())} "
+        f"({len(builder.defects):,} defects) in {time.monotonic() - started:,.0f} s"
+    )
     print(f"manifest: {manifest.file}")
     return 0
 
 
 # ---------------------------------------------------------------- report
+
 
 def _report(args: argparse.Namespace) -> int:
     from generator.dbfacts import load_facts
@@ -167,6 +194,7 @@ def _report(args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- inject-defects
 
+
 def _inject(args: argparse.Namespace) -> int:
     from generator.legacy import LegacyWriter
     from generator.manifest import Manifest
@@ -179,12 +207,21 @@ def _inject(args: argparse.Namespace) -> int:
         profile = profile.with_defects({name: args.rate for name in LEGACY_DEFECTS})
     as_of = args.as_of or _today()
     now = datetime.now(UTC)
-    stamp = now.replace(microsecond=now.microsecond // 1000 * 1000)     # millisecond precision, like the builder
+    stamp = now.replace(microsecond=now.microsecond // 1000 * 1000)  # millisecond precision, like the builder
     batch = args.batch if args.batch is not None else int(time.time())
 
     with LegacyWriter(stamp=stamp) as writer:
-        manifest = Manifest("inject-defects", path="legacy", profile=profile.name, seed=args.seed, batch=batch,
-                            as_of=as_of, customers=args.customers, defect_rates=profile.defects, import_time=stamp)
+        manifest = Manifest(
+            "inject-defects",
+            path="legacy",
+            profile=profile.name,
+            seed=args.seed,
+            batch=batch,
+            as_of=as_of,
+            customers=args.customers,
+            defect_rates=profile.defects,
+            import_time=stamp,
+        )
         builder = WorldBuilder(profile, seed=args.seed, as_of=as_of, ids=writer.ids)
         writer.add_all(builder.bundles(args.customers, start=INJECT_INDEX_BASE + batch * args.customers))
         writer.commit()
@@ -193,13 +230,16 @@ def _inject(args: argparse.Namespace) -> int:
             manifest.written(entity, ranges)
         manifest.close(writer.counts, defects=len(builder.defects))
 
-    print(f"inject-defects: {', '.join(f'{t} {n:,}' for t, n in writer.counts.items())}, "
-          f"{len(builder.defects):,} defects, stamped {stamp.isoformat()}")
+    print(
+        f"inject-defects: {', '.join(f'{t} {n:,}' for t, n in writer.counts.items())}, "
+        f"{len(builder.defects):,} defects, stamped {stamp.isoformat()}"
+    )
     print(f"manifest: {manifest.file}")
     return 0
 
 
 # ---------------------------------------------------------------- simulate
+
 
 def _simulate(args: argparse.Namespace) -> int:
     from generator.simulate import Simulator

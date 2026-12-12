@@ -63,11 +63,14 @@ def test_mix_samples_its_shares():
         assert draws.count(key) / len(draws) == pytest.approx(share, abs=0.005)
 
 
-@pytest.mark.parametrize(("raw", "message"), [
-    ({"p0": 1, "p50": 2}, "needs both p0"),
-    ({"p0": 5, "p50": 2, "p100": 9}, "must not decrease"),
-    ({"p0": 1, "median": 2, "p100": 3}, "not of the form"),
-])
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ({"p0": 1, "p50": 2}, "needs both p0"),
+        ({"p0": 5, "p50": 2, "p100": 9}, "must not decrease"),
+        ({"p0": 1, "median": 2, "p100": 3}, "not of the form"),
+    ],
+)
 def test_invalid_quantiles_are_rejected(raw, message):
     with pytest.raises(ProfileError, match=message):
         Quantiles.parse(raw, "x")
@@ -78,12 +81,15 @@ def test_mix_must_sum_to_one():
         Mix.parse({"A": 0.5, "B": 0.4}, "x")
 
 
-@pytest.mark.parametrize(("path", "value", "message"), [
-    (("policies", "type_mix"), {"AUTO": 0.5, "BOAT": 0.5}, "unknown category 'BOAT'"),
-    (("defects", "email_typo"), 0.1, r"defects: unknown keys \['email_typo'\]"),
-    (("payments", "refund_rate"), 1.5, "payments.refund_rate: must be between 0 and 1"),
-    (("claims", "approval_rate"), {"COLLISION": 0.9}, "claims.approval_rate: missing keys"),
-])
+@pytest.mark.parametrize(
+    ("path", "value", "message"),
+    [
+        (("policies", "type_mix"), {"AUTO": 0.5, "BOAT": 0.5}, "unknown category 'BOAT'"),
+        (("defects", "email_typo"), 0.1, r"defects: unknown keys \['email_typo'\]"),
+        (("payments", "refund_rate"), 1.5, "payments.refund_rate: must be between 0 and 1"),
+        (("claims", "approval_rate"), {"COLLISION": 0.9}, "claims.approval_rate: missing keys"),
+    ],
+)
 def test_profile_errors_name_the_offending_key(raw_default, path, value, message):
     raw = copy.deepcopy(raw_default)
     raw[path[0]][path[1]] = value

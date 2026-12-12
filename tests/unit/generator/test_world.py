@@ -56,8 +56,10 @@ def test_defects_change_only_the_defective_values():
     _, dirty = build(seed=5, size=300)
     _, clean = build(seed=5, size=300, clean=True)
     for d, c in zip(dirty, clean, strict=True):
-        assert (d.customer.first_name, d.customer.registration_date) == (c.customer.first_name,
-                                                                         c.customer.registration_date)
+        assert (d.customer.first_name, d.customer.registration_date) == (
+            c.customer.first_name,
+            c.customer.registration_date,
+        )
         assert [p.premium_amount for p in d.policies] == [p.premium_amount for p in c.policies]
         assert len(d.payments) == len(c.payments)
         assert [x.claim_amount for x in d.claims] == [x.claim_amount for x in c.claims]
@@ -172,8 +174,12 @@ def test_defect_rates_and_manifest_entries(world):
     n_policies = sum(len(b.policies) for b in bundles)
     rates = builder.profile.defects
     # Binomial counts: expected +- 4 standard deviations.
-    for defect, population in [("email_case_or_whitespace", len(customers)), ("email_invalid", len(customers)),
-                               ("email_missing", len(customers)), ("policy_orphan_customer", n_policies)]:
+    for defect, population in [
+        ("email_case_or_whitespace", len(customers)),
+        ("email_invalid", len(customers)),
+        ("email_missing", len(customers)),
+        ("policy_orphan_customer", n_policies),
+    ]:
         expected = rates[defect] * population
         assert abs(counts[defect] - expected) <= 4 * (expected * (1 - rates[defect])) ** 0.5 + 1, defect
 
@@ -198,11 +204,14 @@ def test_clean_profile_injects_nothing():
     assert builder.defects == []
 
 
-@pytest.mark.parametrize(("start", "months", "expected"), [
-    (date(2026, 1, 31), 1, date(2026, 2, 28)),
-    (date(2028, 1, 31), 1, date(2028, 2, 29)),
-    (date(2026, 11, 15), 3, date(2027, 2, 15)),
-    (date(2026, 3, 31), 12, date(2027, 3, 31)),
-])
+@pytest.mark.parametrize(
+    ("start", "months", "expected"),
+    [
+        (date(2026, 1, 31), 1, date(2026, 2, 28)),
+        (date(2028, 1, 31), 1, date(2028, 2, 29)),
+        (date(2026, 11, 15), 3, date(2027, 2, 15)),
+        (date(2026, 3, 31), 12, date(2027, 3, 31)),
+    ],
+)
 def test_add_months_clamps_to_the_month_end(start, months, expected):
     assert add_months(start, months) == expected

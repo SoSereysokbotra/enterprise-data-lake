@@ -32,8 +32,9 @@ class Manifest:
         directory.mkdir(parents=True, exist_ok=True)
         self.file = directory / f"{self.run_id}.jsonl"
         self._handle = self.file.open("w", encoding="utf-8", newline="\n")
-        self._write({"type": "run", "run_id": self.run_id, "command": command, "path": path,
-                     "started_at": started, **run})
+        self._write(
+            {"type": "run", "run_id": self.run_id, "command": command, "path": path, "started_at": started, **run}
+        )
 
     def defects(self, defects: list[Defect], *, path: str) -> None:
         for d in defects:

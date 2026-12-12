@@ -41,9 +41,9 @@ def _require(name: str) -> str:
 
 @dataclass(frozen=True)
 class PgDatabase:
-    key: str            # customer, policy, payment
-    prefix: str         # role prefix
-    env: str            # .env prefix
+    key: str  # customer, policy, payment
+    prefix: str  # role prefix
+    env: str  # .env prefix
     dbname: str
     default_port: int
     table: str
@@ -52,9 +52,12 @@ class PgDatabase:
         return psycopg.connect(
             host=os.environ.get(f"{self.env}_DB_HOST", DEFAULT_HOST),
             port=int(os.environ.get(f"{self.env}_DB_HOST_PORT", self.default_port)),
-            dbname=self.dbname, user=f"{self.prefix}_{role}",
+            dbname=self.dbname,
+            user=f"{self.prefix}_{role}",
             password=_require(f"{self.env}_DB_{role.upper()}_PASSWORD"),
-            autocommit=autocommit, connect_timeout=5, application_name=f"edl-generator-{role}",
+            autocommit=autocommit,
+            connect_timeout=5,
+            application_name=f"edl-generator-{role}",
         )
 
 
@@ -71,9 +74,13 @@ def mongo_client(role: str) -> MongoClient:
     return MongoClient(
         host=os.environ.get("CLAIMS_DB_HOST", DEFAULT_HOST),
         port=int(os.environ.get("CLAIMS_DB_HOST_PORT", 27017)),
-        username=f"claims_{role}", password=_require(f"CLAIMS_DB_{role.upper()}_PASSWORD"),
-        authSource=CLAIMS_DB, directConnection=True, tz_aware=True,
-        serverSelectionTimeoutMS=5000, appname=f"edl-generator-{role}",
+        username=f"claims_{role}",
+        password=_require(f"CLAIMS_DB_{role.upper()}_PASSWORD"),
+        authSource=CLAIMS_DB,
+        directConnection=True,
+        tz_aware=True,
+        serverSelectionTimeoutMS=5000,
+        appname=f"edl-generator-{role}",
     )
 
 
@@ -87,8 +94,10 @@ class ServiceUrls:
     @classmethod
     def from_env(cls) -> ServiceUrls:
         def url(env: str, port: int) -> str:
-            return os.environ.get(f"{env}_SERVICE_URL",
-                                  f"http://{DEFAULT_HOST}:{os.environ.get(f'{env}_SERVICE_HOST_PORT', port)}")
+            return os.environ.get(
+                f"{env}_SERVICE_URL", f"http://{DEFAULT_HOST}:{os.environ.get(f'{env}_SERVICE_HOST_PORT', port)}"
+            )
+
         return cls(url("CUSTOMER", 8081), url("POLICY", 8082), url("PAYMENT", 8083), url("CLAIMS", 8084))
 
 

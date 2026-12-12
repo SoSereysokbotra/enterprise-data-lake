@@ -66,8 +66,10 @@ def wait_until_ready(client, endpoint: str) -> None:
             time.sleep(2)
         except ClientError as err:
             code = err.response.get("Error", {}).get("Code", "unknown")
-            sys.exit(f"error: object store at {endpoint} rejected the admin credentials ({code}); "
-                     "check S3_ADMIN_ACCESS_KEY / S3_ADMIN_SECRET_KEY")
+            sys.exit(
+                f"error: object store at {endpoint} rejected the admin credentials ({code}); "
+                "check S3_ADMIN_ACCESS_KEY / S3_ADMIN_SECRET_KEY"
+            )
 
 
 def ensure_bucket(client, name: str, existing: set[str]) -> str:

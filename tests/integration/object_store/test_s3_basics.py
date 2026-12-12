@@ -32,6 +32,7 @@ def temp_bucket(admin):
 
 # ---- Item 1 ----
 
+
 def test_create_bucket_is_listed(admin, temp_bucket):
     assert temp_bucket in {b["Name"] for b in admin.list_buckets()["Buckets"]}
 
@@ -58,6 +59,7 @@ def test_get_missing_key_is_404(admin, temp_bucket):
 
 # ---- Item 2 (as the ingestion component, in Bronze: how extractors write large files) ----
 
+
 def test_multipart_upload(bucket_names, seeded, run_prefix):
     client = component_client("INGESTION")
     bucket, key = bucket_names["BUCKET_BRONZE"], f"{run_prefix}multipart.bin"
@@ -66,11 +68,13 @@ def test_multipart_upload(bucket_names, seeded, run_prefix):
     try:
         parts = []
         for number, data in enumerate(parts_data, start=1):
-            etag = client.upload_part(Bucket=bucket, Key=key, UploadId=upload["UploadId"],
-                                      PartNumber=number, Body=data)["ETag"]
+            etag = client.upload_part(
+                Bucket=bucket, Key=key, UploadId=upload["UploadId"], PartNumber=number, Body=data
+            )["ETag"]
             parts.append({"PartNumber": number, "ETag": etag})
-        client.complete_multipart_upload(Bucket=bucket, Key=key, UploadId=upload["UploadId"],
-                                         MultipartUpload={"Parts": parts})
+        client.complete_multipart_upload(
+            Bucket=bucket, Key=key, UploadId=upload["UploadId"], MultipartUpload={"Parts": parts}
+        )
     except Exception:
         client.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload["UploadId"])
         raise
@@ -78,12 +82,12 @@ def test_multipart_upload(bucket_names, seeded, run_prefix):
     assert client.head_object(Bucket=bucket, Key=key)["ContentLength"] == len(expected)
     assert client.get_object(Bucket=bucket, Key=key)["Body"].read() == expected
     # A range crossing the boundary between part 1 and part 2.
-    boundary = client.get_object(Bucket=bucket, Key=key,
-                                 Range=f"bytes={PART_SIZE - 4}-{PART_SIZE + 3}")["Body"].read()
-    assert boundary == expected[PART_SIZE - 4:PART_SIZE + 4]
+    boundary = client.get_object(Bucket=bucket, Key=key, Range=f"bytes={PART_SIZE - 4}-{PART_SIZE + 3}")["Body"].read()
+    assert boundary == expected[PART_SIZE - 4 : PART_SIZE + 4]
 
 
 # ---- Item 3 ----
+
 
 def test_list_with_prefix_and_pagination(admin, temp_bucket):
     keys = [f"data/part-{i:05d}.txt" for i in range(1100)]
@@ -93,7 +97,8 @@ def test_list_with_prefix_and_pagination(admin, temp_bucket):
 
     pages, listed = 0, []
     for page in admin.get_paginator("list_objects_v2").paginate(
-            Bucket=temp_bucket, Prefix="data/", PaginationConfig={"PageSize": 1000}):
+        Bucket=temp_bucket, Prefix="data/", PaginationConfig={"PageSize": 1000}
+    ):
         pages += 1
         listed += [o["Key"] for o in page.get("Contents", [])]
     assert pages >= 2, "more than 1,000 keys must span several pages"

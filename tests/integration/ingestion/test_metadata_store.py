@@ -36,8 +36,10 @@ def connection() -> Connection:
     try:
         missing = connection.missing()
     except psycopg.OperationalError as exc:
-        pytest.fail(f"platform_meta not reachable; start it with: docker compose --profile lake up -d --wait "
-                    f"platform-meta-db ({exc})")
+        pytest.fail(
+            f"platform_meta not reachable; start it with: docker compose --profile lake up -d --wait "
+            f"platform-meta-db ({exc})"
+        )
     if missing:
         pytest.fail(f"schema not applied ({missing}); run: uv run python -m ingestion.metadata migrate")
     return connection
@@ -69,14 +71,16 @@ def spec(source: str, start: datetime = HISTORY_START, end: datetime = W1) -> Ba
 
 
 def committed_watermark(reader: psycopg.Connection, source: str) -> datetime | None:
-    row = reader.execute("SELECT last_watermark FROM ingestion_watermarks WHERE source_system = %s",
-                         (source,)).fetchone()
+    row = reader.execute(
+        "SELECT last_watermark FROM ingestion_watermarks WHERE source_system = %s", (source,)
+    ).fetchone()
     return row[0] if row else None
 
 
 def status(reader: psycopg.Connection, batch_id: str) -> tuple:
-    return reader.execute("SELECT status, attempt, row_count, bytes, files FROM batch_runs WHERE batch_id = %s",
-                          (batch_id,)).fetchone()
+    return reader.execute(
+        "SELECT status, attempt, row_count, bytes, files FROM batch_runs WHERE batch_id = %s", (batch_id,)
+    ).fetchone()
 
 
 def test_commit_is_durable_and_advances_the_watermark(store, reader, source):
@@ -167,15 +171,26 @@ def test_only_a_running_batch_can_be_committed(store, source):
 
 def test_dq_results_are_upserted_per_rule(store, reader, source):
     for failed in (2, 0):
-        store.record_dq(run_id="r1", source_system=source, source_entity="things", rule_id="CUS-002",
-                        severity="error", passed=10, failed=failed)
+        store.record_dq(
+            run_id="r1",
+            source_system=source,
+            source_entity="things",
+            rule_id="CUS-002",
+            severity="error",
+            passed=10,
+            failed=failed,
+        )
 
-    rows = reader.execute("SELECT passed_count, failed_count FROM dq_results WHERE source_system = %s",
-                          (source,)).fetchall()
+    rows = reader.execute(
+        "SELECT passed_count, failed_count FROM dq_results WHERE source_system = %s", (source,)
+    ).fetchall()
     assert rows == [(10, 0)]
 
 
 def test_the_read_only_role_cannot_write(reader, source):
     with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
-        reader.execute("INSERT INTO ingestion_watermarks (source_system, source_entity, last_watermark) "
-                       "VALUES (%s, 'things', now())", (source,))
+        reader.execute(
+            "INSERT INTO ingestion_watermarks (source_system, source_entity, last_watermark) "
+            "VALUES (%s, 'things', now())",
+            (source,),
+        )

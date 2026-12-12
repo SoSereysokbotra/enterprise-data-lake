@@ -50,8 +50,14 @@ PG_TYPES = {
     "json": {"json", "jsonb"},
 }
 BSON_TYPES = {
-    "bigint": (int,), "integer": (int,), "string": (str, ObjectId), "boolean": (bool,),
-    "decimal": (Decimal128,), "date": (str,), "timestamp": (datetime,), "json": (list, dict),
+    "bigint": (int,),
+    "integer": (int,),
+    "string": (str, ObjectId),
+    "boolean": (bool,),
+    "decimal": (Decimal128,),
+    "date": (str,),
+    "timestamp": (datetime,),
+    "json": (list, dict),
 }
 
 
@@ -62,8 +68,10 @@ def objects() -> S3ObjectStore:
     try:
         store.list("_staging/")
     except Exception as exc:  # noqa: BLE001
-        pytest.fail(f"Bronze bucket not reachable as the ingestion component; start the lake profile and run "
-                    f"scripts/init_object_store.py ({exc})")
+        pytest.fail(
+            f"Bronze bucket not reachable as the ingestion component; start the lake profile and run "
+            f"scripts/init_object_store.py ({exc})"
+        )
     return store
 
 
@@ -86,8 +94,11 @@ def replays(objects):
     yield created
     with Connection.from_env().connect("app", autocommit=True) as conn:
         for batch_id in created:
-            keys = [key for key in objects.list("") if f"batch_id={batch_id}/" in key or
-                    key.startswith(bronze.staging_prefix(batch_id))]
+            keys = [
+                key
+                for key in objects.list("")
+                if f"batch_id={batch_id}/" in key or key.startswith(bronze.staging_prefix(batch_id))
+            ]
             objects.delete(keys)
             conn.execute("DELETE FROM batch_runs WHERE batch_id = %s", (batch_id,))
 
@@ -102,13 +113,16 @@ def count_in_source(contract: contracts.Contract, window: Window) -> int:
     if isinstance(source, sources.MongoSource):
         try:
             return source.client[source.DATABASE][contract.source_entity].count_documents(
-                {contract.watermark: {"$gte": window.start, "$lt": window.end}})
+                {contract.watermark: {"$gte": window.start, "$lt": window.end}}
+            )
         finally:
             source.close()
     with source.connect(autocommit=True) as conn:
-        return conn.execute(f"SELECT count(*) FROM {contract.source_entity} "  # noqa: S608 - contract names
-                            f"WHERE {contract.watermark} >= %s AND {contract.watermark} < %s",
-                            (window.start, window.end)).fetchone()[0]
+        return conn.execute(
+            f"SELECT count(*) FROM {contract.source_entity} "  # noqa: S608 - contract names
+            f"WHERE {contract.watermark} >= %s AND {contract.watermark} < %s",
+            (window.start, window.end),
+        ).fetchone()[0]
 
 
 def read_batch(objects, files):
@@ -136,7 +150,8 @@ def test_postgres_contract_matches_the_source_table(name):
         rows = conn.execute(
             "SELECT column_name, data_type, is_nullable, numeric_precision, numeric_scale "
             "FROM information_schema.columns WHERE table_schema = 'public' AND table_name = %s",
-            (contract.source_entity,)).fetchall()
+            (contract.source_entity,),
+        ).fetchall()
     actual = {row[0]: row[1:] for row in rows}
     for column in contract.columns:
         assert column.name in actual, f"{name}: source has no column {column.name}"
@@ -163,8 +178,9 @@ def test_claims_contract_matches_the_documents():
             if value is None:
                 assert column.nullable, f"{document['claim_id']}: {column.name} missing but not nullable"
                 continue
-            assert isinstance(value, BSON_TYPES[column.type]), \
+            assert isinstance(value, BSON_TYPES[column.type]), (
                 f"{document['claim_id']}.{column.name}: {type(value).__name__} is not {column.type}"
+            )
 
 
 # ------------------------------------------------------------------ acceptance criteria
@@ -220,9 +236,22 @@ def test_killing_an_extractor_mid_run_commits_nothing(metadata, objects, replays
     staging = bronze.staging_prefix(batch_id)
 
     process = subprocess.Popen(
-        [sys.executable, "-m", "ingestion.extract", contract.name, "--chunk-size", "100",
-         "--window-start", extract._iso(window.start), "--window-end", extract._iso(window.end)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ})
+        [
+            sys.executable,
+            "-m",
+            "ingestion.extract",
+            contract.name,
+            "--chunk-size",
+            "100",
+            "--window-start",
+            extract._iso(window.start),
+            "--window-end",
+            extract._iso(window.end),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ},
+    )
     try:
         deadline = time.monotonic() + 60
         while not objects.list(staging):
@@ -253,13 +282,15 @@ def test_an_incremental_run_after_a_change_picks_up_only_changed_rows(metadata, 
     assert caught_up.status == "COMMITTED"
     previous_end = datetime.fromisoformat(caught_up.window_end)
 
-    base = os.environ.get("CUSTOMER_SERVICE_URL",
-                          f"http://127.0.0.1:{os.environ.get('CUSTOMER_SERVICE_HOST_PORT', 8081)}")
+    base = os.environ.get(
+        "CUSTOMER_SERVICE_URL", f"http://127.0.0.1:{os.environ.get('CUSTOMER_SERVICE_HOST_PORT', 8081)}"
+    )
     headers = {"Authorization": f"ApiKey {os.environ['SIMULATOR_API_KEY']}"}
     with sources.for_contract(contract).connect(autocommit=True) as conn:
         customer_id, city = conn.execute(
             "SELECT customer_id, city FROM customers WHERE deleted_at IS NULL AND city IS NOT NULL "
-            "ORDER BY customer_id LIMIT 1").fetchone()
+            "ORDER BY customer_id LIMIT 1"
+        ).fetchone()
     with httpx.Client(base_url=base, headers=headers, timeout=10) as api:
         response = api.patch(f"/v1/customers/{customer_id}", json={"city": f"Changed {random.randrange(10**6)}"})
         assert response.status_code == 200, response.text

@@ -29,8 +29,7 @@ def test_contract_shape(name):
 def test_contract_matches_its_path(tmp_path):
     wrong = tmp_path / "policy" / "customers.yaml"
     wrong.parent.mkdir()
-    wrong.write_text((contracts.CONTRACTS_DIR / "crm" / "customers.yaml").read_text(encoding="utf-8"),
-                     encoding="utf-8")
+    wrong.write_text((contracts.CONTRACTS_DIR / "crm" / "customers.yaml").read_text(encoding="utf-8"), encoding="utf-8")
     with pytest.raises(contracts.ContractError, match="does not match its path"):
         contracts.parse(wrong)
 
@@ -80,14 +79,23 @@ def test_valid_contract_parses(tmp_path):
         ("primary_key: [widget_id]", "primary_key: [label]", "cannot be nullable"),
         ("watermark: updated_at", "watermark: nope", "'watermark' must name one of the columns"),
         ("watermark: updated_at", "watermark: label", "must be of type timestamp"),
-        ("  - name: label\n    type: string", "  - name: label\n    type: string\n  - name: label\n    type: string",
-         "duplicate column"),
+        (
+            "  - name: label\n    type: string",
+            "  - name: label\n    type: string\n  - name: label\n    type: string",
+            "duplicate column",
+        ),
         ("  - name: label\n    type: string", "  - name: Label\n    type: string", "invalid column name"),
         ("  - name: label\n    type: string", "  - name: _label\n    type: string", "reserved"),
-        ("  - name: label\n    type: string", "  - name: label2\n    type: text\n    nullable: no",
-         "unknown type 'text'"),
-        ("  - name: label\n    type: string", "  - name: label\n    type: string\n    nullable: no\n  - name: label2\n    type: string\n    nullable: 1",
-         "must be true or false"),
+        (
+            "  - name: label\n    type: string",
+            "  - name: label2\n    type: text\n    nullable: no",
+            "unknown type 'text'",
+        ),
+        (
+            "  - name: label\n    type: string",
+            "  - name: label\n    type: string\n    nullable: no\n  - name: label2\n    type: string\n    nullable: 1",
+            "must be true or false",
+        ),
         ("columns:", "columns_removed:", "'columns' must be a non-empty list"),
         ("contract: crm.widgets", "contract: crm.gadgets", "does not match its path"),
         ("source_entity: widgets", "source_entity: gadgets", "do not match contract"),
@@ -96,15 +104,25 @@ def test_valid_contract_parses(tmp_path):
         ("  - name: label\n    type: string", "  - name: _batch_id\n    type: string", "reserved"),
         ("  - name: label\n    type: string", "  - name: _raw_document\n    type: string", "reserved"),
         ("  - name: label\n    type: string", "  - name: amount\n    type: decimal", "needs a precision"),
-        ("  - name: label\n    type: string", "  - name: amount\n    type: decimal\n    precision: 39\n    scale: 2",
-         "needs a precision"),
-        ("  - name: label\n    type: string", "  - name: amount\n    type: decimal\n    precision: 4\n    scale: 5",
-         "needs a scale"),
+        (
+            "  - name: label\n    type: string",
+            "  - name: amount\n    type: decimal\n    precision: 39\n    scale: 2",
+            "needs a precision",
+        ),
+        (
+            "  - name: label\n    type: string",
+            "  - name: amount\n    type: decimal\n    precision: 4\n    scale: 5",
+            "needs a scale",
+        ),
         ("  - name: label\n    type: string", "  - name: label\n    type: string\n    scale: 2", "decimals only"),
         ("  - name: label\n    type: string", "  - name: label\n    type: string\n    nulable: true", "unknown keys"),
         ("watermark: updated_at", "watermark: updated_at\nwatermrk: x", "unknown keys"),
         ("watermark: updated_at", "watermark: updated_at\npromoted: [nope]", "promoted names unknown columns"),
-        ("watermark: updated_at", "watermark: updated_at\npromoted: [widget_id]", "must include the primary key and the watermark"),
+        (
+            "watermark: updated_at",
+            "watermark: updated_at\npromoted: [widget_id]",
+            "must include the primary key and the watermark",
+        ),
         ("watermark: updated_at", "watermark: updated_at\npromoted: widget_id", "must be a list"),
     ],
 )
@@ -116,8 +134,9 @@ def test_invalid_contracts_are_rejected(tmp_path, old, new, message):
 
 
 def test_decimal_carries_precision_and_scale(tmp_path):
-    body = BASE.replace("  - name: label\n    type: string",
-                        "  - name: amount\n    type: decimal\n    precision: 12\n    scale: 2")
+    body = BASE.replace(
+        "  - name: label\n    type: string", "  - name: amount\n    type: decimal\n    precision: 12\n    scale: 2"
+    )
     column = contracts.parse(_write_contract(tmp_path, body)).column("amount")
     assert (column.precision, column.scale) == (12, 2)
 

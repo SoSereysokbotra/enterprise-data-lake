@@ -36,12 +36,17 @@ def make_client(access_key: str | None, secret_key: str | None, **config):
     kwargs = {}
     if access_key is None:  # anonymous
         from botocore import UNSIGNED
+
         kwargs["config"] = Config(signature_version=UNSIGNED, s3={"addressing_style": "path"}, **config)
     else:
-        kwargs.update(aws_access_key_id=access_key, aws_secret_access_key=secret_key,
-                      config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 2}, **config))
-    return boto3.client("s3", endpoint_url=endpoint_url(),
-                        region_name=os.environ.get("S3_REGION", "us-east-1"), **kwargs)
+        kwargs.update(
+            aws_access_key_id=access_key,
+            aws_secret_access_key=secret_key,
+            config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 2}, **config),
+        )
+    return boto3.client(
+        "s3", endpoint_url=endpoint_url(), region_name=os.environ.get("S3_REGION", "us-east-1"), **kwargs
+    )
 
 
 def component_client(env_id: str):
@@ -57,8 +62,9 @@ def admin():
     try:
         client.list_buckets()
     except EndpointConnectionError:
-        pytest.fail(f"object store not reachable at {endpoint_url()}; "
-                    "start it with: docker compose --profile lake up -d --wait")
+        pytest.fail(
+            f"object store not reachable at {endpoint_url()}; start it with: docker compose --profile lake up -d --wait"
+        )
     return client
 
 
@@ -93,4 +99,4 @@ def delete_prefix(client, bucket: str, prefix: str) -> None:
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
         keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
         for i in range(0, len(keys), 1000):
-            client.delete_objects(Bucket=bucket, Delete={"Objects": keys[i:i + 1000], "Quiet": True})
+            client.delete_objects(Bucket=bucket, Delete={"Objects": keys[i : i + 1000], "Quiet": True})

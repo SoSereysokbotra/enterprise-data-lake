@@ -16,9 +16,14 @@ pytestmark = pytest.mark.integration
 OPERATIONS = {"get": "read", "list": "read", "put": "write", "delete": "write"}
 
 CASES = [
-    pytest.param(comp["id"], comp["env_id"], bucket_var, op,
-                 OPERATIONS[op] in comp["access"].get(bucket_var, []),
-                 id=f"{comp['id']}-{bucket_var.removeprefix('BUCKET_').lower()}-{op}")
+    pytest.param(
+        comp["id"],
+        comp["env_id"],
+        bucket_var,
+        op,
+        OPERATIONS[op] in comp["access"].get(bucket_var, []),
+        id=f"{comp['id']}-{bucket_var.removeprefix('BUCKET_').lower()}-{op}",
+    )
     for comp in MATRIX["components"]
     for bucket_var in MATRIX["buckets"]
     for op in OPERATIONS
@@ -39,8 +44,7 @@ def _attempt(client, admin, bucket: str, op: str, seed_key: str, prefix: str, co
 
 
 @pytest.mark.parametrize(("comp_id", "env_id", "bucket_var", "op", "allowed"), CASES)
-def test_access_matrix_cell(comp_id, env_id, bucket_var, op, allowed,
-                            admin, bucket_names, seeded, run_prefix):
+def test_access_matrix_cell(comp_id, env_id, bucket_var, op, allowed, admin, bucket_names, seeded, run_prefix):
     client = component_client(env_id)
     bucket = bucket_names[bucket_var]
     if allowed:
@@ -49,7 +53,8 @@ def test_access_matrix_cell(comp_id, env_id, bucket_var, op, allowed,
         with pytest.raises(ClientError) as exc:
             _attempt(client, admin, bucket, op, seeded, run_prefix, comp_id)
         assert exc.value.response["ResponseMetadata"]["HTTPStatusCode"] == 403, (
-            f"{comp_id} {op} on {bucket}: expected 403, got {exc.value.response['Error']}")
+            f"{comp_id} {op} on {bucket}: expected 403, got {exc.value.response['Error']}"
+        )
 
 
 def test_component_cannot_create_buckets(bucket_names):

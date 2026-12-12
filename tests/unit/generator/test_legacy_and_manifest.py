@@ -15,10 +15,22 @@ FILED = datetime(2026, 3, 12, 7, 43, 42, 752000, tzinfo=UTC)
 
 
 def claim(**changes) -> Claim:
-    values = dict(object_id=int(FILED.timestamp()).to_bytes(4, "big") + bytes(8), claim_id="CLM-2026-000001",
-                  customer_id=24, policy_id=52, claim_type="THEFT", incident_date=date(2026, 3, 6), filed_at=FILED,
-                  claim_amount=Decimal("977.48"), approved_amount=None, status="SUBMITTED",
-                  status_history=[("SUBMITTED", FILED)], adjuster=None, documents=[], updated_at=FILED)
+    values = dict(
+        object_id=int(FILED.timestamp()).to_bytes(4, "big") + bytes(8),
+        claim_id="CLM-2026-000001",
+        customer_id=24,
+        policy_id=52,
+        claim_type="THEFT",
+        incident_date=date(2026, 3, 6),
+        filed_at=FILED,
+        claim_amount=Decimal("977.48"),
+        approved_amount=None,
+        status="SUBMITTED",
+        status_history=[("SUBMITTED", FILED)],
+        adjuster=None,
+        documents=[],
+        updated_at=FILED,
+    )
     values.update(changes)
     return Claim(**values)
 
@@ -26,8 +38,20 @@ def claim(**changes) -> Claim:
 def test_claim_document_matches_what_claims_service_stores():
     doc = claim_document(claim())
     # Same names and order as the service's insert; null fields left out, like Spring Data.
-    assert list(doc) == ["_id", "claim_id", "customer_id", "policy_id", "claim_type", "incident_date", "filed_at",
-                         "claim_amount", "status", "status_history", "documents", "updated_at"]
+    assert list(doc) == [
+        "_id",
+        "claim_id",
+        "customer_id",
+        "policy_id",
+        "claim_type",
+        "incident_date",
+        "filed_at",
+        "claim_amount",
+        "status",
+        "status_history",
+        "documents",
+        "updated_at",
+    ]
     assert isinstance(doc["_id"], ObjectId) and doc["_id"].generation_time == FILED.replace(microsecond=0)
     assert isinstance(doc["customer_id"], Int64) and isinstance(doc["policy_id"], Int64)
     assert doc["claim_amount"] == Decimal128("977.48")
@@ -36,8 +60,14 @@ def test_claim_document_matches_what_claims_service_stores():
 
 
 def test_decided_claim_document_carries_adjuster_and_approved_amount():
-    doc = claim_document(claim(status="APPROVED", approved_amount=Decimal("900.00"), adjuster=("ADJ-03", "Sam Lee"),
-                               documents=[("PHOTO", "https://x.example/1.pdf")]))
+    doc = claim_document(
+        claim(
+            status="APPROVED",
+            approved_amount=Decimal("900.00"),
+            adjuster=("ADJ-03", "Sam Lee"),
+            documents=[("PHOTO", "https://x.example/1.pdf")],
+        )
+    )
     assert doc["approved_amount"] == Decimal128("900.00")
     assert doc["adjuster"] == {"id": "ADJ-03", "name": "Sam Lee"}
     assert doc["documents"] == [{"type": "PHOTO", "uri": "https://x.example/1.pdf"}]
@@ -66,8 +96,9 @@ def test_compress_ranges():
 
 def test_manifest_has_run_defects_written_and_end(tmp_path):
     manifest = Manifest("seed", path="legacy", directory=tmp_path, seed=1, as_of=date(2026, 12, 11))
-    manifest.defects([Defect("email_invalid", "customer", "7", "email", "a@@b.example", "quarantined: CUS-002")],
-                     path="legacy")
+    manifest.defects(
+        [Defect("email_invalid", "customer", "7", "email", "a@@b.example", "quarantined: CUS-002")], path="legacy"
+    )
     manifest.written("customers.customer_id", [(1, 10)])
     manifest.close({"customers": 10})
     entries = read_manifest(manifest.file)

@@ -79,23 +79,32 @@ def render_seaweedfs(matrix: Mapping[str, Any], env: Mapping[str, str]) -> dict[
     validate_matrix(matrix)
     bucket_names = {var: _require(env, var) for var in matrix["buckets"]}
 
-    identities = [{
-        "name": "admin",
-        "credentials": [{"accessKey": _require(env, "S3_ADMIN_ACCESS_KEY"),
-                         "secretKey": _require(env, "S3_ADMIN_SECRET_KEY")}],
-        "actions": SEAWEEDFS_ADMIN_ACTIONS,
-    }]
+    identities = [
+        {
+            "name": "admin",
+            "credentials": [
+                {"accessKey": _require(env, "S3_ADMIN_ACCESS_KEY"), "secretKey": _require(env, "S3_ADMIN_SECRET_KEY")}
+            ],
+            "actions": SEAWEEDFS_ADMIN_ACTIONS,
+        }
+    ]
     for comp in matrix["components"]:
         actions: list[str] = []
         for bucket_var, perms in comp["access"].items():
             for perm in sorted(perms):  # deterministic output
                 actions += [f"{a}:{bucket_names[bucket_var]}" for a in SEAWEEDFS_ACTIONS[perm]]
-        identities.append({
-            "name": comp["id"],
-            "credentials": [{"accessKey": _require(env, f"S3_ACCESS_KEY_{comp['env_id']}"),
-                             "secretKey": _require(env, f"S3_SECRET_KEY_{comp['env_id']}")}],
-            "actions": actions,
-        })
+        identities.append(
+            {
+                "name": comp["id"],
+                "credentials": [
+                    {
+                        "accessKey": _require(env, f"S3_ACCESS_KEY_{comp['env_id']}"),
+                        "secretKey": _require(env, f"S3_SECRET_KEY_{comp['env_id']}"),
+                    }
+                ],
+                "actions": actions,
+            }
+        )
 
     access_keys = [i["credentials"][0]["accessKey"] for i in identities]
     duplicates = {k for k in access_keys if access_keys.count(k) > 1}
@@ -111,8 +120,10 @@ def main() -> int:
     load_dotenv(REPO_ROOT / ".env")
     backend = os.environ.get("STORAGE_BACKEND", "seaweedfs").strip()
     if backend not in RENDERERS:
-        print(f"error: no identity generator for STORAGE_BACKEND={backend!r} "
-              f"(supported: {sorted(RENDERERS)})", file=sys.stderr)
+        print(
+            f"error: no identity generator for STORAGE_BACKEND={backend!r} (supported: {sorted(RENDERERS)})",
+            file=sys.stderr,
+        )
         return 1
     try:
         content = RENDERERS[backend](load_matrix(), os.environ)

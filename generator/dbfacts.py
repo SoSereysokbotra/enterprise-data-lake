@@ -32,8 +32,10 @@ def load_facts(as_of: date) -> Facts:
 
     with POLICY_DB.connect("extract") as conn, conn.cursor(name="policies") as cur:
         cur.itersize = BATCH
-        cur.execute("SELECT policy_id, customer_id, policy_type, billing_frequency, premium_amount, start_date, "
-                    "end_date, status, updated_at FROM policies")
+        cur.execute(
+            "SELECT policy_id, customer_id, policy_type, billing_frequency, premium_amount, start_date, "
+            "end_date, status, updated_at FROM policies"
+        )
         for row in cur:
             facts.policies.append(PolicyFact(row[0], row[1], row[2], row[3], float(row[4]), *row[5:]))
     facts.counts["policies"] = len(facts.policies)
@@ -42,18 +44,34 @@ def load_facts(as_of: date) -> Facts:
         facts.counts["payments"] = conn.execute("SELECT count(*) FROM payments").fetchone()[0]
         with conn.cursor(name="payments") as cur:
             cur.itersize = BATCH
-            cur.execute("SELECT due_date, (payment_date AT TIME ZONE 'UTC')::date, method FROM payments "
-                        "WHERE payment_date IS NOT NULL")
+            cur.execute(
+                "SELECT due_date, (payment_date AT TIME ZONE 'UTC')::date, method FROM payments "
+                "WHERE payment_date IS NOT NULL"
+            )
             facts.collected.extend(cur)
 
     with mongo_client("extract") as client:
         claims = client[CLAIMS_DB]["claims"]
-        projection = {"_id": 0, "policy_id": 1, "claim_type": 1, "claim_amount": 1, "status": 1, "filed_at": 1,
-                      "status_history": 1}
+        projection = {
+            "_id": 0,
+            "policy_id": 1,
+            "claim_type": 1,
+            "claim_amount": 1,
+            "status": 1,
+            "filed_at": 1,
+            "status_history": 1,
+        }
         for doc in claims.find({}, projection, batch_size=BATCH):
             closed = next((h["at"] for h in doc.get("status_history", []) if h.get("status") in CLOSED), None)
-            facts.claims.append(ClaimFact(int(doc["policy_id"]), doc["claim_type"],
-                                          float(doc["claim_amount"].to_decimal()), doc["status"], doc["filed_at"],
-                                          closed))
+            facts.claims.append(
+                ClaimFact(
+                    int(doc["policy_id"]),
+                    doc["claim_type"],
+                    float(doc["claim_amount"].to_decimal()),
+                    doc["status"],
+                    doc["filed_at"],
+                    closed,
+                )
+            )
     facts.counts["claims"] = len(facts.claims)
     return facts

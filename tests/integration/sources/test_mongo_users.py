@@ -1,8 +1,8 @@
 """MongoDB claims users do exactly what spec §13 allows.
 
-    claims_app      readWrite on claims_db only (claims-service, incl. its startup indexes)
-    claims_extract  read on claims_db only (M1 extractor)
-    anonymous       nothing
+claims_app      readWrite on claims_db only (claims-service, incl. its startup indexes)
+claims_extract  read on claims_db only (M1 extractor)
+anonymous       nothing
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ def assert_unauthorized(action):
 
 # ---- claims_app ----
 
+
 def test_app_can_read_write_and_index_claims_db(claims_app, mongo_collection):
     coll = claims_app[CLAIMS_DB][mongo_collection]
     coll.insert_one({"_id": "a", "val": "a"})
@@ -41,11 +42,15 @@ def test_app_cannot_touch_other_databases(claims_app, other_db):
 
 
 def test_app_cannot_manage_users(claims_app):
-    assert_unauthorized(lambda: claims_app[CLAIMS_DB].command(
-        "createUser", "edl_intruder", pwd="x", roles=[{"role": "readWrite", "db": CLAIMS_DB}]))
+    assert_unauthorized(
+        lambda: claims_app[CLAIMS_DB].command(
+            "createUser", "edl_intruder", pwd="x", roles=[{"role": "readWrite", "db": CLAIMS_DB}]
+        )
+    )
 
 
 # ---- claims_extract ----
+
 
 def test_extract_can_read_claims_db(claims_extract, mongo_collection):
     assert claims_extract[CLAIMS_DB][mongo_collection].find_one({"_id": "seed"})["val"] == "seed"
@@ -69,6 +74,7 @@ def test_extract_cannot_read_other_databases(claims_extract):
 
 
 # ---- anonymous ----
+
 
 def test_anonymous_cannot_read_claims_db(claims_app):  # claims_app: only to fail fast if Mongo is down
     client = mongo_client()

@@ -10,7 +10,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location(
-    "init_storage_identities", REPO_ROOT / "scripts" / "init_storage_identities.py")
+    "init_storage_identities", REPO_ROOT / "scripts" / "init_storage_identities.py"
+)
 gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gen)
 
@@ -19,16 +20,24 @@ MATRIX = {
     "components": [
         {"id": "file_drop", "env_id": "FILE_DROP", "access": {"BUCKET_LANDING": ["write"]}},
         {"id": "trino", "env_id": "TRINO", "access": {"BUCKET_BRONZE": ["read"]}},
-        {"id": "ingestion", "env_id": "INGESTION",
-         "access": {"BUCKET_LANDING": ["read", "write"], "BUCKET_BRONZE": ["read", "write"]}},
+        {
+            "id": "ingestion",
+            "env_id": "INGESTION",
+            "access": {"BUCKET_LANDING": ["read", "write"], "BUCKET_BRONZE": ["read", "write"]},
+        },
     ],
 }
 ENV = {
-    "BUCKET_LANDING": "landing", "BUCKET_BRONZE": "bronze",
-    "S3_ADMIN_ACCESS_KEY": "adm", "S3_ADMIN_SECRET_KEY": "adm-secret",
-    "S3_ACCESS_KEY_FILE_DROP": "fd", "S3_SECRET_KEY_FILE_DROP": "fd-secret",
-    "S3_ACCESS_KEY_TRINO": "tr", "S3_SECRET_KEY_TRINO": "tr-secret",
-    "S3_ACCESS_KEY_INGESTION": "in", "S3_SECRET_KEY_INGESTION": "in-secret",
+    "BUCKET_LANDING": "landing",
+    "BUCKET_BRONZE": "bronze",
+    "S3_ADMIN_ACCESS_KEY": "adm",
+    "S3_ADMIN_SECRET_KEY": "adm-secret",
+    "S3_ACCESS_KEY_FILE_DROP": "fd",
+    "S3_SECRET_KEY_FILE_DROP": "fd-secret",
+    "S3_ACCESS_KEY_TRINO": "tr",
+    "S3_SECRET_KEY_TRINO": "tr-secret",
+    "S3_ACCESS_KEY_INGESTION": "in",
+    "S3_SECRET_KEY_INGESTION": "in-secret",
 }
 
 
@@ -38,11 +47,15 @@ def actions_of(result: dict, name: str) -> list[str]:
 
 def test_permissions_map_to_bucket_scoped_actions():
     result = gen.render_seaweedfs(MATRIX, ENV)
-    assert actions_of(result, "file_drop") == ["Write:landing"]            # write only: no Read/List
-    assert actions_of(result, "trino") == ["Read:bronze", "List:bronze"]   # read = get + list
+    assert actions_of(result, "file_drop") == ["Write:landing"]  # write only: no Read/List
+    assert actions_of(result, "trino") == ["Read:bronze", "List:bronze"]  # read = get + list
     assert actions_of(result, "ingestion") == [
-        "Read:landing", "List:landing", "Write:landing",
-        "Read:bronze", "List:bronze", "Write:bronze",
+        "Read:landing",
+        "List:landing",
+        "Write:landing",
+        "Read:bronze",
+        "List:bronze",
+        "Write:bronze",
     ]
 
 
@@ -68,8 +81,9 @@ def test_output_is_deterministic():
     assert gen.render_seaweedfs(MATRIX, ENV) == gen.render_seaweedfs(MATRIX, ENV)
 
 
-@pytest.mark.parametrize("missing", ["S3_ACCESS_KEY_TRINO", "S3_SECRET_KEY_FILE_DROP",
-                                     "S3_ADMIN_SECRET_KEY", "BUCKET_BRONZE"])
+@pytest.mark.parametrize(
+    "missing", ["S3_ACCESS_KEY_TRINO", "S3_SECRET_KEY_FILE_DROP", "S3_ADMIN_SECRET_KEY", "BUCKET_BRONZE"]
+)
 def test_missing_environment_variable_is_an_error(missing):
     env = {k: v for k, v in ENV.items() if k != missing}
     with pytest.raises(gen.ConfigError, match=missing):

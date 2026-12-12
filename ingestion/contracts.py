@@ -49,14 +49,29 @@ CONTRACTS_DIR = REPO_ROOT / "contracts"
 # Logical types. They describe the value, not the storage engine, so a Postgres BIGINT, a
 # Mongo int and a Parquet int64 all map to "bigint"; the extractor maps them to Arrow types.
 COLUMN_TYPES = {
-    "bigint", "integer", "string", "boolean", "decimal", "date", "timestamp", "json",
+    "bigint",
+    "integer",
+    "string",
+    "boolean",
+    "decimal",
+    "date",
+    "timestamp",
+    "json",
 }
 
 # The columns the extractor adds to every Bronze record (§6.3), plus the raw document of a
 # document source (§5.1). Every name starting with "_" is kept for the platform; the one
 # exception a contract may use is MongoDB's own primary key, ``_id``.
-BRONZE_METADATA_COLUMNS = ("_record_id", "_source_system", "_source_entity", "_batch_id",
-                           "_ingested_at", "_source_version", "_op", "_contract_version")
+BRONZE_METADATA_COLUMNS = (
+    "_record_id",
+    "_source_system",
+    "_source_entity",
+    "_batch_id",
+    "_ingested_at",
+    "_source_version",
+    "_op",
+    "_contract_version",
+)
 RAW_DOCUMENT_COLUMN = "_raw_document"
 SOURCE_KEYS_ALLOWED = ("_id",)
 KEY_NAME = re.compile(r"^_?[a-z][a-z0-9_]*$")
@@ -74,13 +89,13 @@ class Column:
     type: str
     nullable: bool = True
     description: str | None = None
-    precision: int | None = None    # decimal only
-    scale: int | None = None        # decimal only
+    precision: int | None = None  # decimal only
+    scale: int | None = None  # decimal only
 
 
 @dataclass(frozen=True)
 class Contract:
-    name: str                       # crm.customers
+    name: str  # crm.customers
     version: int
     source_system: str
     source_entity: str
@@ -158,8 +173,9 @@ def parse(path: Path) -> Contract:
         raise ContractError(f"{path}: 'contract' must look like '<source>.<entity>', not {name!r}")
     expected = f"{path.parent.name}/{path.stem}.yaml"
     if f"{match['source']}/{match['entity']}.yaml" != expected:
-        raise ContractError(f"{path}: contract {name} does not match its path (expected "
-                            f"{match['source']}/{match['entity']}.yaml)")
+        raise ContractError(
+            f"{path}: contract {name} does not match its path (expected {match['source']}/{match['entity']}.yaml)"
+        )
 
     version = field("version", int)
     if version < 1:
@@ -181,25 +197,31 @@ def parse(path: Path) -> Contract:
         if not isinstance(column_name, str) or not KEY_NAME.match(column_name):
             raise ContractError(f"{path}: invalid column name {column_name!r}")
         if column_name.startswith("_") and column_name not in SOURCE_KEYS_ALLOWED:
-            raise ContractError(f"{path}: column name {column_name!r} is reserved: names starting with '_' "
-                                f"belong to the Bronze metadata (§6.3); only {SOURCE_KEYS_ALLOWED} may be used")
+            raise ContractError(
+                f"{path}: column name {column_name!r} is reserved: names starting with '_' "
+                f"belong to the Bronze metadata (§6.3); only {SOURCE_KEYS_ALLOWED} may be used"
+            )
         if column_name in {c.name for c in columns}:
             raise ContractError(f"{path}: duplicate column {column_name!r}")
         column_type = entry.get("type")
         if column_type not in COLUMN_TYPES:
-            raise ContractError(f"{path}: {column_name} has unknown type {column_type!r} "
-                                f"(one of {sorted(COLUMN_TYPES)})")
+            raise ContractError(
+                f"{path}: {column_name} has unknown type {column_type!r} (one of {sorted(COLUMN_TYPES)})"
+            )
         nullable = entry.get("nullable", True)
         if not isinstance(nullable, bool):
             raise ContractError(f"{path}: {column_name}.nullable must be true or false")
         precision, scale = entry.get("precision"), entry.get("scale")
         if column_type == "decimal":
             if not _is_int(precision) or not 1 <= precision <= MAX_DECIMAL_PRECISION:
-                raise ContractError(f"{path}: decimal {column_name} needs a precision between 1 and "
-                                    f"{MAX_DECIMAL_PRECISION}, got {precision!r}")
+                raise ContractError(
+                    f"{path}: decimal {column_name} needs a precision between 1 and "
+                    f"{MAX_DECIMAL_PRECISION}, got {precision!r}"
+                )
             if not _is_int(scale) or not 0 <= scale <= precision:
-                raise ContractError(f"{path}: decimal {column_name} needs a scale between 0 and its "
-                                    f"precision, got {scale!r}")
+                raise ContractError(
+                    f"{path}: decimal {column_name} needs a scale between 0 and its precision, got {scale!r}"
+                )
         elif precision is not None or scale is not None:
             raise ContractError(f"{path}: {column_name}: precision and scale apply to decimals only")
         unknown_keys = set(entry) - {"name", "type", "nullable", "description", "precision", "scale"}
@@ -236,18 +258,34 @@ def parse(path: Path) -> Contract:
         # Bronze must still identify and window every record without parsing _raw_document.
         needed = [key for key in (*primary_key, watermark) if key not in promoted]
         if needed:
-            raise ContractError(f"{path}: promoted must include the primary key and the watermark; "
-                                f"missing {needed}")
+            raise ContractError(f"{path}: promoted must include the primary key and the watermark; missing {needed}")
 
-    unknown_keys = set(raw) - {"contract", "version", "source_system", "source_entity", "description",
-                               "primary_key", "watermark", "promoted", "columns"}
+    unknown_keys = set(raw) - {
+        "contract",
+        "version",
+        "source_system",
+        "source_entity",
+        "description",
+        "primary_key",
+        "watermark",
+        "promoted",
+        "columns",
+    }
     if unknown_keys:
         raise ContractError(f"{path}: unknown keys {sorted(unknown_keys)}")
 
-    return Contract(name=name, version=version, source_system=source_system,
-                    source_entity=source_entity, primary_key=tuple(primary_key),
-                    watermark=watermark, columns=tuple(columns),
-                    description=raw.get("description"), path=path, promoted=tuple(promoted))
+    return Contract(
+        name=name,
+        version=version,
+        source_system=source_system,
+        source_entity=source_entity,
+        primary_key=tuple(primary_key),
+        watermark=watermark,
+        columns=tuple(columns),
+        description=raw.get("description"),
+        path=path,
+        promoted=tuple(promoted),
+    )
 
 
 def _is_int(value: Any) -> bool:
@@ -258,8 +296,7 @@ def available(*, directory: Path = CONTRACTS_DIR) -> list[str]:
     """Names of the contracts on disk (``crm.customers``, ...), sorted."""
     if not directory.is_dir():
         return []
-    return sorted(f"{path.parent.name}.{path.stem}"
-                  for path in directory.glob("*/*.yaml"))
+    return sorted(f"{path.parent.name}.{path.stem}" for path in directory.glob("*/*.yaml"))
 
 
 def load_all(*, directory: Path = CONTRACTS_DIR) -> dict[str, Contract]:

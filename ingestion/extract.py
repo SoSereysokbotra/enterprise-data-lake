@@ -54,12 +54,20 @@ RETRIES = 5
 BACKOFF_BASE_S = 1.0
 BACKOFF_CAP_S = 30.0
 
-RETRYABLE = (psycopg.OperationalError, ConnectionFailure, EndpointConnectionError, ConnectionClosedError,
-             ConnectTimeoutError, ReadTimeoutError, ConnectionError)
+RETRYABLE = (
+    psycopg.OperationalError,
+    ConnectionFailure,
+    EndpointConnectionError,
+    ConnectionClosedError,
+    ConnectTimeoutError,
+    ReadTimeoutError,
+    ConnectionError,
+)
 
 
-def plan_window(last_watermark: datetime | None, extraction_start: datetime,
-                overlap: timedelta = DEFAULT_OVERLAP) -> Window | None:
+def plan_window(
+    last_watermark: datetime | None, extraction_start: datetime, overlap: timedelta = DEFAULT_OVERLAP
+) -> Window | None:
     """§5.1 step 2. ``None`` when there is nothing to extract (the window would be empty)."""
     start = FIRST_WINDOW_START if last_watermark is None else last_watermark - overlap
     start, end = _as_utc(start), _as_utc(extraction_start)
@@ -74,13 +82,13 @@ def batch_id(source_system: str, source_entity: str, window: Window) -> str:
 
 def backoff(retry: int, rand: Callable[[float, float], float] = random.uniform) -> float:
     """Full jitter: a random delay up to base * 2^retry, capped."""
-    return rand(0.0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2 ** retry))
+    return rand(0.0, min(BACKOFF_CAP_S, BACKOFF_BASE_S * 2**retry))
 
 
 @dataclass
 class Result:
     contract: str
-    status: str                     # COMMITTED, SKIPPED or FAILED
+    status: str  # COMMITTED, SKIPPED or FAILED
     batch_id: str | None = None
     window_start: str | None = None
     window_end: str | None = None
@@ -89,7 +97,7 @@ class Result:
     files: list[str] = field(default_factory=list)
     attempts: int = 0
     duration_s: float = 0.0
-    lag_s: float | None = None      # commit time minus window end: how stale the newest data can be
+    lag_s: float | None = None  # commit time minus window end: how stale the newest data can be
     error: str | None = None
 
     def json(self) -> str:
@@ -97,10 +105,17 @@ class Result:
 
 
 class Extractor:
-    def __init__(self, metadata: MetadataStore, objects: ObjectStore, *,
-                 chunk_size: int = DEFAULT_CHUNK_SIZE, overlap: timedelta = DEFAULT_OVERLAP,
-                 retries: int = RETRIES, sleep: Callable[[float], None] = time.sleep,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        metadata: MetadataStore,
+        objects: ObjectStore,
+        *,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        overlap: timedelta = DEFAULT_OVERLAP,
+        retries: int = RETRIES,
+        sleep: Callable[[float], None] = time.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
         if chunk_size < 1:
             raise ValueError("chunk_size must be positive")
         self.metadata = metadata
@@ -111,16 +126,20 @@ class Extractor:
         self._sleep = sleep
         self._monotonic = monotonic
 
-    def run(self, contract: Contract, source: Source, *, window: Window | None = None,
-            pipeline_run_id: str | None = None) -> Result:
+    def run(
+        self, contract: Contract, source: Source, *, window: Window | None = None, pipeline_run_id: str | None = None
+    ) -> Result:
         """Extract one window (from the watermark, or the given one for a replay)."""
         began = self._monotonic()
         result = Result(contract.name, "FAILED")
         for retry in range(self.retries + 1):
             try:
                 if window is None:
-                    window = plan_window(self.metadata.watermark(contract.source_system, contract.source_entity),
-                                         source.now(), self.overlap)
+                    window = plan_window(
+                        self.metadata.watermark(contract.source_system, contract.source_entity),
+                        source.now(),
+                        self.overlap,
+                    )
                     if window is None:
                         result.status = "SKIPPED"
                         break
@@ -131,18 +150,34 @@ class Extractor:
                 if retry == self.retries:
                     raise
                 delay = backoff(retry)
-                log.warning("%s: connection error (%s); retry %d/%d in %.1fs",
-                            contract.name, err, retry + 1, self.retries, delay)
+                log.warning(
+                    "%s: connection error (%s); retry %d/%d in %.1fs",
+                    contract.name,
+                    err,
+                    retry + 1,
+                    self.retries,
+                    delay,
+                )
                 self._sleep(delay)
         result.duration_s = round(self._monotonic() - began, 3)
-        log.info(json.dumps({"event": "bronze_batch", **{k: v for k, v in asdict(result).items() if k != "files"}},
-                            separators=(",", ":")))
+        log.info(
+            json.dumps(
+                {"event": "bronze_batch", **{k: v for k, v in asdict(result).items() if k != "files"}},
+                separators=(",", ":"),
+            )
+        )
         return result
 
-    def _attempt(self, contract: Contract, source: Source, window: Window,
-                 pipeline_run_id: str | None, result: Result) -> None:
-        spec = BatchSpec(batch_id(contract.source_system, contract.source_entity, window),
-                         contract.source_system, contract.source_entity, window.start, window.end)
+    def _attempt(
+        self, contract: Contract, source: Source, window: Window, pipeline_run_id: str | None, result: Result
+    ) -> None:
+        spec = BatchSpec(
+            batch_id(contract.source_system, contract.source_entity, window),
+            contract.source_system,
+            contract.source_entity,
+            window.start,
+            window.end,
+        )
         result.batch_id, result.window_start, result.window_end = spec.batch_id, _iso(window.start), _iso(window.end)
         started = self.metadata.start(spec, contract_version=contract.version, pipeline_run_id=pipeline_run_id)
         try:
@@ -183,8 +218,9 @@ def _parse_instant(text: str) -> datetime:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="ingestion.extract", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        prog="ingestion.extract", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("contracts", nargs="*", help="contract names, e.g. crm.customers")
     parser.add_argument("--all", action="store_true", help="every contract in contracts/")
     parser.add_argument("--window-start", type=_parse_instant, help="replay: window start (inclusive)")
@@ -204,8 +240,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--window-start must be before --window-end")
         replay = Window(args.window_start, args.window_end)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s",
-                        stream=sys.stderr)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
     sources.load_env()
     try:
         names = contracts.available() if args.all else args.contracts
@@ -218,8 +253,9 @@ def main(argv: list[str] | None = None) -> int:
 
     failed = False
     with metadata:
-        extractor = Extractor(metadata, objects, chunk_size=args.chunk_size,
-                              overlap=timedelta(minutes=args.overlap_minutes))
+        extractor = Extractor(
+            metadata, objects, chunk_size=args.chunk_size, overlap=timedelta(minutes=args.overlap_minutes)
+        )
         for contract in loaded:
             source = sources.for_contract(contract)
             try:

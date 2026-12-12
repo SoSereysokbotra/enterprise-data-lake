@@ -25,13 +25,29 @@ PERIODS_PER_YEAR = {"MONTHLY": 12, "QUARTERLY": 4, "ANNUAL": 1}
 PAYMENT_METHODS = ("CARD", "BANK_TRANSFER", "DIRECT_DEBIT")
 
 SIMULATE_ACTIONS = (
-    "sign_up", "sell_policy", "activate_policy", "bill_payment", "settle_payment",
-    "refund_payment", "file_claim", "advance_claim", "update_customer", "delete_customer",
-    "cancel_policy", "expire_policy", "lapse_policy", "invalid_operation",
+    "sign_up",
+    "sell_policy",
+    "activate_policy",
+    "bill_payment",
+    "settle_payment",
+    "refund_payment",
+    "file_claim",
+    "advance_claim",
+    "update_customer",
+    "delete_customer",
+    "cancel_policy",
+    "expire_policy",
+    "lapse_policy",
+    "invalid_operation",
 )
 LEGACY_DEFECTS = (
-    "email_case_or_whitespace", "email_invalid", "email_missing", "dob_implausible",
-    "policy_end_before_start", "policy_orphan_customer", "claim_approved_over_amount",
+    "email_case_or_whitespace",
+    "email_invalid",
+    "email_missing",
+    "dob_implausible",
+    "policy_end_before_start",
+    "policy_orphan_customer",
+    "claim_approved_over_amount",
 )
 API_DEFECTS = ("email_case_or_whitespace", "email_invalid")
 
@@ -41,6 +57,7 @@ class ProfileError(ValueError):
 
 
 # ---------------------------------------------------------------- distributions
+
 
 @dataclass(frozen=True)
 class Quantiles:
@@ -116,8 +133,7 @@ class Mix:
     cumulative: tuple[float, ...]
 
     @classmethod
-    def parse(cls, raw: Any, where: str, *, allowed: tuple[Any, ...] | None = None,
-              key_type: type = str) -> Mix:
+    def parse(cls, raw: Any, where: str, *, allowed: tuple[Any, ...] | None = None, key_type: type = str) -> Mix:
         if not isinstance(raw, dict) or not raw:
             raise ProfileError(f"{where}: expected a mapping of category -> share")
         keys, shares = [], []
@@ -153,6 +169,7 @@ class Mix:
 
 
 # ---------------------------------------------------------------- profile sections
+
 
 @dataclass(frozen=True)
 class CustomerParams:
@@ -255,6 +272,7 @@ class Profile:
 
 # ---------------------------------------------------------------- loading
 
+
 def load_profile(name_or_path: str | Path) -> Profile:
     """Loads ``generator/profiles/<name>.yaml``, or a path to a YAML file."""
     path = Path(name_or_path)
@@ -277,8 +295,10 @@ def parse_profile(raw: Any) -> Profile:
     claims = r.section("claims")
     simulate = r.section("simulate")
 
-    premium = {t: Quantiles.parse(q, f"policies.annual_premium.{t}")
-               for t, q in policies.mapping("annual_premium", keys=POLICY_TYPES).items()}
+    premium = {
+        t: Quantiles.parse(q, f"policies.annual_premium.{t}")
+        for t, q in policies.mapping("annual_premium", keys=POLICY_TYPES).items()
+    }
     bands = tuple(int(_number(b, "policies.age_bands")) for b in policies.list("age_bands"))
     if list(bands) != sorted(bands) or not bands:
         raise ProfileError("policies.age_bands: must be increasing lower bounds")
@@ -294,19 +314,28 @@ def parse_profile(raw: Any) -> Profile:
         segments.append(BehaviourSegment(name, s.prob("share"), s.prob("late_prob"), s.prob("default_prob")))
     segment_mix = Mix.parse({s.name: s.share for s in segments}, "payments.behaviour_segments (shares)")
 
-    claim_types = {t: Mix.parse(m, f"claims.type_mix.{t}")
-                   for t, m in claims.mapping("type_mix", keys=POLICY_TYPES).items()}
+    claim_types = {
+        t: Mix.parse(m, f"claims.type_mix.{t}") for t, m in claims.mapping("type_mix", keys=POLICY_TYPES).items()
+    }
     all_claim_types = sorted({k for mix in claim_types.values() for k in mix.keys})
-    amounts = {t: Quantiles.parse(q, f"claims.amount_by_type.{t}")
-               for t, q in claims.mapping("amount_by_type", keys=tuple(all_claim_types)).items()}
-    approval = {t: _prob(v, f"claims.approval_rate.{t}")
-                for t, v in claims.mapping("approval_rate", keys=tuple(all_claim_types)).items()}
+    amounts = {
+        t: Quantiles.parse(q, f"claims.amount_by_type.{t}")
+        for t, q in claims.mapping("amount_by_type", keys=tuple(all_claim_types)).items()
+    }
+    approval = {
+        t: _prob(v, f"claims.approval_rate.{t}")
+        for t, v in claims.mapping("approval_rate", keys=tuple(all_claim_types)).items()
+    }
 
     defects = {name: _prob(v, f"defects.{name}") for name, v in r.mapping("defects", keys=LEGACY_DEFECTS).items()}
-    sim_weights = {name: _number(v, f"simulate.action_weights.{name}")
-                   for name, v in simulate.mapping("action_weights", keys=SIMULATE_ACTIONS, partial=True).items()}
-    sim_defects = {name: _prob(v, f"simulate.defects.{name}")
-                   for name, v in simulate.mapping("defects", keys=API_DEFECTS, partial=True).items()}
+    sim_weights = {
+        name: _number(v, f"simulate.action_weights.{name}")
+        for name, v in simulate.mapping("action_weights", keys=SIMULATE_ACTIONS, partial=True).items()
+    }
+    sim_defects = {
+        name: _prob(v, f"simulate.defects.{name}")
+        for name, v in simulate.mapping("defects", keys=API_DEFECTS, partial=True).items()
+    }
 
     return Profile(
         name=r.string("profile"),
@@ -321,16 +350,19 @@ def parse_profile(raw: Any) -> Profile:
             update_rate_per_year=_number(customers.get("update_rate_per_year"), "customers.update_rate_per_year"),
         ),
         policies=PolicyParams(
-            lines_per_customer=Mix.parse(policies.get("lines_per_customer"), "policies.lines_per_customer",
-                                         key_type=int),
+            lines_per_customer=Mix.parse(
+                policies.get("lines_per_customer"), "policies.lines_per_customer", key_type=int
+            ),
             type_mix=Mix.parse(policies.get("type_mix"), "policies.type_mix", allowed=POLICY_TYPES),
-            billing_frequency_mix=Mix.parse(policies.get("billing_frequency_mix"), "policies.billing_frequency_mix",
-                                            allowed=BILLING_FREQUENCIES),
+            billing_frequency_mix=Mix.parse(
+                policies.get("billing_frequency_mix"), "policies.billing_frequency_mix", allowed=BILLING_FREQUENCIES
+            ),
             term_months=int(_positive(policies.get("term_months"), "policies.term_months")),
             lead_days=Quantiles.parse(policies.get("lead_days"), "policies.lead_days"),
             renewal_rate=policies.prob("renewal_rate"),
-            cancellation_rate_per_year=_number(policies.get("cancellation_rate_per_year"),
-                                               "policies.cancellation_rate_per_year"),
+            cancellation_rate_per_year=_number(
+                policies.get("cancellation_rate_per_year"), "policies.cancellation_rate_per_year"
+            ),
             annual_premium=premium,
             age_bands=bands,
             age_multiplier=multipliers,
@@ -348,8 +380,10 @@ def parse_profile(raw: Any) -> Profile:
             refund_after_days=Quantiles.parse(payments.get("refund_after_days"), "payments.refund_after_days"),
         ),
         claims=ClaimParams(
-            frequency_per_policy_year={t: _number(v, f"claims.frequency_per_policy_year.{t}") for t, v in
-                                       claims.mapping("frequency_per_policy_year", keys=POLICY_TYPES).items()},
+            frequency_per_policy_year={
+                t: _number(v, f"claims.frequency_per_policy_year.{t}")
+                for t, v in claims.mapping("frequency_per_policy_year", keys=POLICY_TYPES).items()
+            },
             type_mix=claim_types,
             amount_by_type=amounts,
             approval_rate=approval,
@@ -358,8 +392,9 @@ def parse_profile(raw: Any) -> Profile:
             processing_days=Quantiles.parse(claims.get("processing_days"), "claims.processing_days"),
             approved_ratio=Quantiles.parse(claims.get("approved_ratio"), "claims.approved_ratio"),
             payout_after_days=Quantiles.parse(claims.get("payout_after_days"), "claims.payout_after_days"),
-            documents_per_claim=Mix.parse(claims.get("documents_per_claim"), "claims.documents_per_claim",
-                                          key_type=int),
+            documents_per_claim=Mix.parse(
+                claims.get("documents_per_claim"), "claims.documents_per_claim", key_type=int
+            ),
             document_types=tuple(str(t) for t in claims.list("document_types")),
             adjusters=int(_positive(claims.get("adjusters"), "claims.adjusters")),
         ),

@@ -35,8 +35,9 @@ def env():
     try:
         CUSTOMER_DB.connect("extract").close()
     except psycopg.OperationalError as exc:
-        pytest.fail(f"source databases not reachable; start them with: docker compose --profile apps up -d --wait "
-                    f"({exc})")
+        pytest.fail(
+            f"source databases not reachable; start them with: docker compose --profile apps up -d --wait ({exc})"
+        )
 
 
 def test_legacy_path_writes_the_contract_and_rolls_back_unless_committed():
@@ -51,13 +52,18 @@ def test_legacy_path_writes_the_contract_and_rolls_back_unless_committed():
         assert writer.counts["customers"] == 40
 
         # Visible inside the import's own transaction, with the generated values.
-        row = writer.write["customer"].execute(
-            "SELECT email, created_at, updated_at FROM customers WHERE customer_id = %s",
-            (customer_ids[0],)).fetchone()
+        row = (
+            writer.write["customer"]
+            .execute("SELECT email, created_at, updated_at FROM customers WHERE customer_id = %s", (customer_ids[0],))
+            .fetchone()
+        )
         first = bundles[0].customer
         assert row == (first.email, first.created_at, first.updated_at)
-        policy_count = writer.write["policy"].execute(
-            "SELECT count(*) FROM policies WHERE customer_id = ANY(%s)", (customer_ids,)).fetchone()[0]
+        policy_count = (
+            writer.write["policy"]
+            .execute("SELECT count(*) FROM policies WHERE customer_id = ANY(%s)", (customer_ids,))
+            .fetchone()[0]
+        )
         assert policy_count == sum(1 for b in bundles for p in b.policies if p.customer_id in customer_ids)
 
         # Claims are stored with the BSON types claims-service uses (§4.5).
@@ -69,8 +75,10 @@ def test_legacy_path_writes_the_contract_and_rolls_back_unless_committed():
 
     # Left without commit(): nothing remains.
     with CUSTOMER_DB.connect("extract") as conn:
-        assert conn.execute("SELECT count(*) FROM customers WHERE customer_id = ANY(%s)",
-                            (customer_ids,)).fetchone()[0] == 0
+        assert (
+            conn.execute("SELECT count(*) FROM customers WHERE customer_id = ANY(%s)", (customer_ids,)).fetchone()[0]
+            == 0
+        )
     with mongo_client("extract") as client:
         assert client["claims_db"]["claims"].count_documents({"claim_id": {"$in": [c.claim_id for c in claims]}}) == 0
 
@@ -80,8 +88,7 @@ def test_reserved_identities_are_never_handed_out_by_the_database_again():
         reserved = writer.ids.customer_id()
     with CUSTOMER_DB.connect("app") as conn:
         conn.execute("SAVEPOINT s")
-        next_value = conn.execute(
-            "SELECT nextval(pg_get_serial_sequence('customers', 'customer_id'))").fetchone()[0]
+        next_value = conn.execute("SELECT nextval(pg_get_serial_sequence('customers', 'customer_id'))").fetchone()[0]
         conn.rollback()
     assert next_value > reserved
 
@@ -91,8 +98,9 @@ def test_simulate_drives_the_apis_and_invalid_operations_are_rejected():
     try:
         httpx.get(f"{urls.customer}/actuator/health", timeout=3).raise_for_status()
     except httpx.HTTPError as exc:
-        pytest.fail(f"customer-service not reachable; start it with: docker compose --profile apps up -d --wait "
-                    f"({exc})")
+        pytest.fail(
+            f"customer-service not reachable; start it with: docker compose --profile apps up -d --wait ({exc})"
+        )
     simulator = Simulator(load_profile("default"), seed=5)
     stats = simulator.run(rate=50, actions=60)
     assert stats.unexpected == 0

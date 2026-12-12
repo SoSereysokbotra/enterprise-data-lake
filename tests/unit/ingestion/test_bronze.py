@@ -26,11 +26,19 @@ def claims():
 
 def customer(customer_id: int, minutes: int = 0, **overrides):
     row = {
-        "customer_id": customer_id, "first_name": "Ada", "last_name": "Lovelace",
-        "email": " Ada@Example.com ", "phone": None, "date_of_birth": date(1990, 1, 2),
-        "address_line": "1 Main St", "city": "Austin", "country_code": "US",
-        "registration_date": date(2024, 5, 6), "created_at": T0,
-        "updated_at": T0 + timedelta(minutes=minutes, microseconds=7), "deleted_at": None,
+        "customer_id": customer_id,
+        "first_name": "Ada",
+        "last_name": "Lovelace",
+        "email": " Ada@Example.com ",
+        "phone": None,
+        "date_of_birth": date(1990, 1, 2),
+        "address_line": "1 Main St",
+        "city": "Austin",
+        "country_code": "US",
+        "registration_date": date(2024, 5, 6),
+        "created_at": T0,
+        "updated_at": T0 + timedelta(minutes=minutes, microseconds=7),
+        "deleted_at": None,
     }
     row.update(overrides)
     return row
@@ -60,13 +68,18 @@ def test_record_id_follows_the_spec_formula():
 
 def test_a_table_source_lands_every_column_plus_the_metadata(customers):
     names = bronze.bronze_schema(customers).names
-    assert names[:len(customers.columns)] == list(customers.column_names)
-    assert names[len(customers.columns):] == list(contracts.BRONZE_METADATA_COLUMNS)
+    assert names[: len(customers.columns)] == list(customers.column_names)
+    assert names[len(customers.columns) :] == list(contracts.BRONZE_METADATA_COLUMNS)
 
 
 def test_a_document_source_lands_the_promoted_keys_and_the_raw_document(claims):
-    assert bronze.bronze_schema(claims).names == ["_id", "claim_id", "updated_at", "_raw_document",
-                                                  *contracts.BRONZE_METADATA_COLUMNS]
+    assert bronze.bronze_schema(claims).names == [
+        "_id",
+        "claim_id",
+        "updated_at",
+        "_raw_document",
+        *contracts.BRONZE_METADATA_COLUMNS,
+    ]
 
 
 def test_types_follow_the_contract():
@@ -81,8 +94,10 @@ def test_staged_files_are_published_with_the_metadata(object_store, customers):
     batch = writer(object_store, customers)
     batch.stage([customer(1), customer(2, minutes=1)])
     batch.stage([customer(3, minutes=2)])
-    assert object_store.list("_staging/abc123/") == ["_staging/abc123/part-00000.parquet",
-                                                    "_staging/abc123/part-00001.parquet"]
+    assert object_store.list("_staging/abc123/") == [
+        "_staging/abc123/part-00000.parquet",
+        "_staging/abc123/part-00001.parquet",
+    ]
 
     files = batch.publish()
 
@@ -161,22 +176,38 @@ def test_a_value_of_the_wrong_type_fails_the_chunk(object_store, customers):
 def test_document_rows_keep_the_raw_document(object_store, claims):
     raw = '{"_id": {"$oid": "65a1b2c3d4e5f60718293a4b"}, "claim_amount": {"$numberDecimal": "1200.50"}}'
     batch = writer(object_store, claims)
-    batch.stage([{"_id": "65a1b2c3d4e5f60718293a4b", "claim_id": "CLM-2026-000001",
-                  "updated_at": T0, "_raw_document": raw}])
+    batch.stage(
+        [{"_id": "65a1b2c3d4e5f60718293a4b", "claim_id": "CLM-2026-000001", "updated_at": T0, "_raw_document": raw}]
+    )
 
     row = read(object_store, batch.publish()[0]).to_pylist()[0]
 
     assert row["_raw_document"] == raw
     assert row["claim_id"] == "CLM-2026-000001"
-    assert row["_record_id"] == bronze.record_id("claims", "claims", ["65a1b2c3d4e5f60718293a4b"],
-                                                 bronze.source_version(T0))
+    assert row["_record_id"] == bronze.record_id(
+        "claims", "claims", ["65a1b2c3d4e5f60718293a4b"], bronze.source_version(T0)
+    )
 
 
 def test_decimals_keep_their_exact_value(object_store):
     batch = writer(object_store, contracts.load("payment.payments"))
-    batch.stage([{"payment_id": 1, "policy_id": 2, "customer_id": 3, "amount": Decimal("1234.50"),
-                  "currency": "USD", "due_date": date(2026, 12, 1), "payment_date": None,
-                  "method": None, "status": "PENDING", "created_at": T0, "updated_at": T0}])
+    batch.stage(
+        [
+            {
+                "payment_id": 1,
+                "policy_id": 2,
+                "customer_id": 3,
+                "amount": Decimal("1234.50"),
+                "currency": "USD",
+                "due_date": date(2026, 12, 1),
+                "payment_date": None,
+                "method": None,
+                "status": "PENDING",
+                "created_at": T0,
+                "updated_at": T0,
+            }
+        ]
+    )
 
     assert read(object_store, batch.publish()[0]).to_pylist()[0]["amount"] == Decimal("1234.50")
 
@@ -190,5 +221,7 @@ def test_an_empty_chunk_writes_nothing(object_store, customers):
 
 def test_ingest_date_is_the_utc_date_of_the_batch(customers):
     late_evening_elsewhere = datetime(2026, 12, 12, 23, 30, tzinfo=UTC)
-    assert bronze.final_prefix(customers, late_evening_elsewhere, "b1") == \
-        "crm/customers/ingest_date=2026-12-12/batch_id=b1/"
+    assert (
+        bronze.final_prefix(customers, late_evening_elsewhere, "b1")
+        == "crm/customers/ingest_date=2026-12-12/batch_id=b1/"
+    )

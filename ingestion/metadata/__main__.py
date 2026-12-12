@@ -20,8 +20,9 @@ EXIT_OK, EXIT_ERROR = 0, 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="ingestion.metadata", description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        prog="ingestion.metadata", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("migrate", help="apply pending migrations as the schema owner")
     sub.add_parser("status", help="list migrations and whether they are applied")
@@ -31,8 +32,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "migrate":
             newly = connection.migrate()
-            print(f"platform_meta: {len(newly)} migration(s) applied" +
-                  (f": {', '.join(newly)}" if newly else " (already up to date)"))
+            print(
+                f"platform_meta: {len(newly)} migration(s) applied"
+                + (f": {', '.join(newly)}" if newly else " (already up to date)")
+            )
         else:
             missing = connection.missing()
             for version, _ in schema.migrations():
@@ -41,8 +44,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {err}", file=sys.stderr)
         return EXIT_ERROR
     except psycopg.Error as err:
-        print(f"error: platform_meta is not reachable on {connection.host}:{connection.port} "
-              f"(start it with `docker compose --profile lake up -d`): {err}", file=sys.stderr)
+        print(
+            f"error: platform_meta is not reachable on {connection.host}:{connection.port} "
+            f"(start it with `docker compose --profile lake up -d`): {err}",
+            file=sys.stderr,
+        )
         return EXIT_ERROR
     return EXIT_OK
 

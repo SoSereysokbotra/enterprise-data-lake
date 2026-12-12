@@ -40,8 +40,12 @@ class FakeMetadata:
         # The same rule as MetadataStore.advance_watermark: only a contiguous window moves it.
         key = (spec.source_system, spec.source_entity)
         current = self.watermarks.get(key)
-        if current is None and spec.window_start == extract.FIRST_WINDOW_START \
-                or current is not None and spec.window_start <= current < spec.window_end:
+        if (
+            current is None
+            and spec.window_start == extract.FIRST_WINDOW_START
+            or current is not None
+            and spec.window_start <= current < spec.window_end
+        ):
             self.watermarks[key] = spec.window_end
 
     def fail(self, spec, error):
@@ -66,14 +70,25 @@ class FakeSource:
             if self.fail_reads:
                 self.fail_reads -= 1
                 raise self.error("source went away")
-            yield selected[start:start + chunk_size]
+            yield selected[start : start + chunk_size]
 
 
 def customer(customer_id: int, updated_at: datetime) -> dict:
-    return {"customer_id": customer_id, "first_name": "A", "last_name": "B", "email": None, "phone": None,
-            "date_of_birth": None, "address_line": None, "city": None, "country_code": "US",
-            "registration_date": date(2025, 1, 1), "created_at": T0, "updated_at": updated_at,
-            "deleted_at": None}
+    return {
+        "customer_id": customer_id,
+        "first_name": "A",
+        "last_name": "B",
+        "email": None,
+        "phone": None,
+        "date_of_birth": None,
+        "address_line": None,
+        "city": None,
+        "country_code": "US",
+        "registration_date": date(2025, 1, 1),
+        "created_at": T0,
+        "updated_at": updated_at,
+        "deleted_at": None,
+    }
 
 
 ROWS = [customer(i, T0 + timedelta(minutes=i)) for i in range(1, 6)]
@@ -113,8 +128,7 @@ def test_naive_times_are_refused():
 
 def test_batch_id_follows_adr_006():
     window = Window(T0, NOW)
-    expected = hashlib.sha256(
-        b"crm|customers|2026-12-12T08:00:00.000000Z|2026-12-12T10:00:00.250000Z").hexdigest()[:16]
+    expected = hashlib.sha256(b"crm|customers|2026-12-12T08:00:00.000000Z|2026-12-12T10:00:00.250000Z").hexdigest()[:16]
     assert extract.batch_id("crm", "customers", window) == expected
     # Equal instants in another time zone are the same window, so the same batch.
     shifted = Window(T0.astimezone(datetime.now().astimezone().tzinfo), NOW)
@@ -245,15 +259,22 @@ def test_a_rerun_of_the_same_window_is_identical(contract, object_store):
 # --------------------------------------------------------------- CLI arguments
 
 
-@pytest.mark.parametrize("argv, message", [
-    ([], "or pass --all"),
-    (["--all", "crm.customers"], "or pass --all"),
-    (["crm.customers", "--window-start", "2026-12-01T00:00:00Z"], "go together"),
-    (["crm.customers", "--window-start", "2026-12-02T00:00:00Z", "--window-end", "2026-12-01T00:00:00Z"],
-     "must be before"),
-    (["crm.customers", "--window-start", "2026-12-01T00:00:00", "--window-end", "2026-12-02T00:00:00Z"],
-     "needs a time zone"),
-])
+@pytest.mark.parametrize(
+    "argv, message",
+    [
+        ([], "or pass --all"),
+        (["--all", "crm.customers"], "or pass --all"),
+        (["crm.customers", "--window-start", "2026-12-01T00:00:00Z"], "go together"),
+        (
+            ["crm.customers", "--window-start", "2026-12-02T00:00:00Z", "--window-end", "2026-12-01T00:00:00Z"],
+            "must be before",
+        ),
+        (
+            ["crm.customers", "--window-start", "2026-12-01T00:00:00", "--window-end", "2026-12-02T00:00:00Z"],
+            "needs a time zone",
+        ),
+    ],
+)
 def test_cli_rejects_bad_arguments(argv, message, capsys):
     with pytest.raises(SystemExit):
         extract.main(argv)

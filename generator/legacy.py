@@ -39,12 +39,48 @@ RESERVE_CHUNK = 10_000
 CLAIM_NUMBER_CHUNK = 1_000
 FLUSH_ROWS = 20_000
 
-CUSTOMER_COLUMNS = ("customer_id", "first_name", "last_name", "email", "phone", "date_of_birth", "address_line",
-                    "city", "country_code", "registration_date", "created_at", "updated_at", "deleted_at")
-POLICY_COLUMNS = ("policy_id", "policy_number", "customer_id", "policy_type", "premium_amount", "billing_frequency",
-                  "start_date", "end_date", "status", "created_at", "updated_at", "deleted_at")
-PAYMENT_COLUMNS = ("payment_id", "policy_id", "customer_id", "amount", "currency", "due_date", "payment_date",
-                   "method", "status", "created_at", "updated_at")
+CUSTOMER_COLUMNS = (
+    "customer_id",
+    "first_name",
+    "last_name",
+    "email",
+    "phone",
+    "date_of_birth",
+    "address_line",
+    "city",
+    "country_code",
+    "registration_date",
+    "created_at",
+    "updated_at",
+    "deleted_at",
+)
+POLICY_COLUMNS = (
+    "policy_id",
+    "policy_number",
+    "customer_id",
+    "policy_type",
+    "premium_amount",
+    "billing_frequency",
+    "start_date",
+    "end_date",
+    "status",
+    "created_at",
+    "updated_at",
+    "deleted_at",
+)
+PAYMENT_COLUMNS = (
+    "payment_id",
+    "policy_id",
+    "customer_id",
+    "amount",
+    "currency",
+    "due_date",
+    "payment_date",
+    "method",
+    "status",
+    "created_at",
+    "updated_at",
+)
 
 
 class LegacyImportError(RuntimeError):
@@ -63,7 +99,8 @@ class _Sequence:
         if not self.buffer:
             rows = self.conn.execute(
                 "SELECT nextval(pg_get_serial_sequence(%s, %s)) FROM generate_series(1, %s)",
-                (self.table, self.column, RESERVE_CHUNK)).fetchall()
+                (self.table, self.column, RESERVE_CHUNK),
+            ).fetchall()
             self.buffer = [r[0] for r in reversed(rows)]
         value = self.buffer.pop()
         self.used.append(value)
@@ -89,8 +126,11 @@ class ReservedIds:
         buffer = self._claims.setdefault(year, [])
         if not buffer:
             counter = self._counters.find_one_and_update(
-                {"_id": f"claim_id:{year}"}, {"$inc": {"seq": Int64(CLAIM_NUMBER_CHUNK)}},
-                upsert=True, return_document=ReturnDocument.AFTER)
+                {"_id": f"claim_id:{year}"},
+                {"$inc": {"seq": Int64(CLAIM_NUMBER_CHUNK)}},
+                upsert=True,
+                return_document=ReturnDocument.AFTER,
+            )
             top = int(counter["seq"])
             buffer.extend(range(top, top - CLAIM_NUMBER_CHUNK, -1))
         return buffer.pop()
@@ -120,12 +160,13 @@ class LegacyWriter:
 
     def __enter__(self) -> LegacyWriter:
         self.write = {db.key: db.connect("app") for db in PG_DATABASES}
-        self._id_conns = {key: db.connect("app", autocommit=True)
-                          for key, db in (("customer", CUSTOMER_DB), ("policy", POLICY_DB), ("payment", PAYMENT_DB))}
+        self._id_conns = {
+            key: db.connect("app", autocommit=True)
+            for key, db in (("customer", CUSTOMER_DB), ("policy", POLICY_DB), ("payment", PAYMENT_DB))
+        }
         self.mongo = mongo_client("app")
         self.claims = self.mongo[CLAIMS_DB]["claims"]
-        self.ids = ReservedIds(self._id_conns["customer"], self._id_conns["policy"],
-                               self.mongo[CLAIMS_DB]["counters"])
+        self.ids = ReservedIds(self._id_conns["customer"], self._id_conns["policy"], self.mongo[CLAIMS_DB]["counters"])
         self.payment_ids = _Sequence(self._id_conns["payment"], "payments", "payment_id")
         return self
 
@@ -169,17 +210,56 @@ class LegacyWriter:
     def add(self, bundle: Bundle) -> None:
         s = self.stamp
         c = bundle.customer
-        self._pending.customers.append((c.customer_id, c.first_name, c.last_name, c.email, c.phone, c.date_of_birth,
-                                        c.address_line, c.city, c.country_code, c.registration_date,
-                                        s or c.created_at, s or c.updated_at, c.deleted_at))
+        self._pending.customers.append(
+            (
+                c.customer_id,
+                c.first_name,
+                c.last_name,
+                c.email,
+                c.phone,
+                c.date_of_birth,
+                c.address_line,
+                c.city,
+                c.country_code,
+                c.registration_date,
+                s or c.created_at,
+                s or c.updated_at,
+                c.deleted_at,
+            )
+        )
         for p in bundle.policies:
-            self._pending.policies.append((p.policy_id, p.policy_number, p.customer_id, p.policy_type,
-                                           p.premium_amount, p.billing_frequency, p.start_date, p.end_date, p.status,
-                                           s or p.created_at, s or p.updated_at, p.deleted_at))
+            self._pending.policies.append(
+                (
+                    p.policy_id,
+                    p.policy_number,
+                    p.customer_id,
+                    p.policy_type,
+                    p.premium_amount,
+                    p.billing_frequency,
+                    p.start_date,
+                    p.end_date,
+                    p.status,
+                    s or p.created_at,
+                    s or p.updated_at,
+                    p.deleted_at,
+                )
+            )
         for pay in bundle.payments:
-            self._pending.payments.append((self.payment_ids.next(), pay.policy_id, pay.customer_id, pay.amount,
-                                           pay.currency, pay.due_date, pay.payment_date, pay.method, pay.status,
-                                           s or pay.created_at, s or pay.updated_at))
+            self._pending.payments.append(
+                (
+                    self.payment_ids.next(),
+                    pay.policy_id,
+                    pay.customer_id,
+                    pay.amount,
+                    pay.currency,
+                    pay.due_date,
+                    pay.payment_date,
+                    pay.method,
+                    pay.status,
+                    s or pay.created_at,
+                    s or pay.updated_at,
+                )
+            )
         for claim in bundle.claims:
             self._pending.claims.append(claim_document(claim, stamp=s))
         if self._pending.size() >= FLUSH_ROWS:
@@ -209,9 +289,11 @@ class LegacyWriter:
         self._committed = True
 
     def written_ranges(self) -> dict[str, list[tuple[int, int]]]:
-        return {"customers.customer_id": compress_ranges(self.ids.customers.used),
-                "policies.policy_id": compress_ranges(self.ids.policies.used),
-                "payments.payment_id": compress_ranges(self.payment_ids.used)}
+        return {
+            "customers.customer_id": compress_ranges(self.ids.customers.used),
+            "policies.policy_id": compress_ranges(self.ids.policies.used),
+            "payments.payment_id": compress_ranges(self.payment_ids.used),
+        }
 
     def _copy(self, key: str, table: str, columns: tuple[str, ...], rows: list[tuple]) -> None:
         if not rows:
@@ -249,5 +331,7 @@ def ensure_empty(counts: dict[str, int]) -> None:
     filled = {table: n for table, n in counts.items() if n}
     if filled:
         detail = ", ".join(f"{t}: {n:,}" for t, n in filled.items())
-        raise LegacyImportError(f"the source databases already hold data ({detail}). "
-                                "`seed` loads an empty system; pass --reset to delete the existing rows first.")
+        raise LegacyImportError(
+            f"the source databases already hold data ({detail}). "
+            "`seed` loads an empty system; pass --reset to delete the existing rows first."
+        )

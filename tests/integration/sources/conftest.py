@@ -25,10 +25,13 @@ def pg(request) -> PgSource:
         source.connect("extract").close()
     except psycopg.OperationalError as exc:
         if "password authentication failed" in str(exc):
-            pytest.fail(f"{source.dbname}: wrong password. The database volume was initialised with "
-                        f"different .env values; see infrastructure/compose/sources.yml. ({exc})")
-        pytest.fail(f"{source.dbname} not reachable; start it with: "
-                    f"docker compose --profile sources up -d --wait ({exc})")
+            pytest.fail(
+                f"{source.dbname}: wrong password. The database volume was initialised with "
+                f"different .env values; see infrastructure/compose/sources.yml. ({exc})"
+            )
+        pytest.fail(
+            f"{source.dbname} not reachable; start it with: docker compose --profile sources up -d --wait ({exc})"
+        )
     return source
 
 

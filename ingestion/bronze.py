@@ -31,7 +31,7 @@ from ingestion.contracts import BRONZE_METADATA_COLUMNS, RAW_DOCUMENT_COLUMN, Co
 from ingestion.objectstore import ObjectStore
 
 STAGING_PREFIX = "_staging"
-BATCH_OP = "upsert"          # §6.3: batch rows are upserts; CDC uses c/u/d/r
+BATCH_OP = "upsert"  # §6.3: batch rows are upserts; CDC uses c/u/d/r
 PARQUET_COMPRESSION = "zstd"
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -77,13 +77,11 @@ def bronze_schema(contract: Contract) -> pa.Schema:
     the source holds, and a NULL the contract forbids is a finding for the quality checks
     (§8), not a reason to lose the batch. A value of the wrong *type* still fails the batch.
     """
-    fields = [pa.field(column.name, arrow_type(column), nullable=True)
-              for column in contract.bronze_columns]
+    fields = [pa.field(column.name, arrow_type(column), nullable=True) for column in contract.bronze_columns]
     if contract.is_document:
         fields.append(pa.field(RAW_DOCUMENT_COLUMN, pa.string(), nullable=False))
     fields.extend(pa.field(name, kind, nullable=False) for name, kind in _METADATA_TYPES.items())
-    return pa.schema(fields, metadata={"edl.contract": contract.name,
-                                       "edl.contract_version": str(contract.version)})
+    return pa.schema(fields, metadata={"edl.contract": contract.name, "edl.contract_version": str(contract.version)})
 
 
 def source_version(watermark_value: datetime) -> int:
@@ -110,8 +108,9 @@ def record_id(source_system: str, source_entity: str, primary_key: Iterable[Any]
 
 def final_prefix(contract: Contract, ingested_at: datetime, batch_id: str) -> str:
     ingest_date: date = ingested_at.astimezone(UTC).date()
-    return (f"{contract.source_system}/{contract.source_entity}/"
-            f"ingest_date={ingest_date.isoformat()}/batch_id={batch_id}/")
+    return (
+        f"{contract.source_system}/{contract.source_entity}/ingest_date={ingest_date.isoformat()}/batch_id={batch_id}/"
+    )
 
 
 def staging_prefix(batch_id: str) -> str:
@@ -207,8 +206,11 @@ class BatchWriter:
             if contract.is_document:
                 data[RAW_DOCUMENT_COLUMN].append(row[RAW_DOCUMENT_COLUMN])
             version = source_version(row[contract.watermark])
-            meta["_record_id"].append(record_id(contract.source_system, contract.source_entity,
-                                                (row[key] for key in contract.primary_key), version))
+            meta["_record_id"].append(
+                record_id(
+                    contract.source_system, contract.source_entity, (row[key] for key in contract.primary_key), version
+                )
+            )
             meta["_source_system"].append(contract.source_system)
             meta["_source_entity"].append(contract.source_entity)
             meta["_batch_id"].append(self.batch_id)

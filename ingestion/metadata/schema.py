@@ -49,19 +49,29 @@ class Connection:
     @classmethod
     def from_env(cls) -> Connection:
         load_dotenv(REPO_ROOT / ".env", override=False)
-        return cls(host=os.environ.get("PLATFORM_DB_HOST", DEFAULT_HOST),
-                   port=int(os.environ.get("PLATFORM_DB_HOST_PORT", DEFAULT_PORT)))
+        return cls(
+            host=os.environ.get("PLATFORM_DB_HOST", DEFAULT_HOST),
+            port=int(os.environ.get("PLATFORM_DB_HOST_PORT", DEFAULT_PORT)),
+        )
 
     def connect(self, role: str, *, autocommit: bool = False) -> psycopg.Connection:
         """``role`` is ``app`` (the platform's jobs, read/write), ``owner`` (schema changes only)
         or ``extract`` (read-only, for readers such as the dashboard backend)."""
         password = os.environ.get(f"PLATFORM_DB_{role.upper()}_PASSWORD")
         if not password:
-            raise ConfigError(f"PLATFORM_DB_{role.upper()}_PASSWORD is not set "
-                              "(copy .env.example to .env and fill it in)")
-        return psycopg.connect(host=self.host, port=self.port, dbname=self.dbname,
-                               user=f"platform_{role}", password=password, autocommit=autocommit,
-                               connect_timeout=5, application_name=f"edl-platform-{role}")
+            raise ConfigError(
+                f"PLATFORM_DB_{role.upper()}_PASSWORD is not set (copy .env.example to .env and fill it in)"
+            )
+        return psycopg.connect(
+            host=self.host,
+            port=self.port,
+            dbname=self.dbname,
+            user=f"platform_{role}",
+            password=password,
+            autocommit=autocommit,
+            connect_timeout=5,
+            application_name=f"edl-platform-{role}",
+        )
 
     def missing(self) -> list[str]:
         """The schema versions that have not been applied yet."""
@@ -95,4 +105,3 @@ def migrations() -> list[tuple[str, Path]]:
 def _applied(conn: psycopg.Connection) -> set[str]:
     conn.execute(_VERSION_TABLE)
     return {row[0] for row in conn.execute("SELECT version FROM platform_meta_schema")}
-

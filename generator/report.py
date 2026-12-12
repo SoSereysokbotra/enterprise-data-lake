@@ -25,9 +25,9 @@ from datetime import UTC, date, datetime, time, timedelta
 from generator.profile import PERIODS_PER_YEAR, Mix, Profile, Quantiles
 from generator.world import DAYS_PER_YEAR, Bundle
 
-QUANTILE_TOLERANCE = 0.05        # relative
-SHARE_TOLERANCE = 0.02           # absolute (2 percentage points)
-SIGMAS = 3                       # a check runs only if 3 standard errors fit in its tolerance
+QUANTILE_TOLERANCE = 0.05  # relative
+SHARE_TOLERANCE = 0.02  # absolute (2 percentage points)
+SIGMAS = 3  # a check runs only if 3 standard errors fit in its tolerance
 
 NOT_OBSERVABLE = (
     "policies.lines_per_customer (renewals are separate rows; lines are not linked at the source)",
@@ -39,6 +39,7 @@ NOT_OBSERVABLE = (
 
 
 # ---------------------------------------------------------------- input
+
 
 @dataclass(slots=True)
 class PolicyFact:
@@ -60,7 +61,7 @@ class ClaimFact:
     claim_amount: float
     status: str
     filed_at: datetime
-    closed_at: datetime | None    # first APPROVED / REJECTED / PAID, §3 Q4
+    closed_at: datetime | None  # first APPROVED / REJECTED / PAID, §3 Q4
 
 
 @dataclass
@@ -84,8 +85,19 @@ def facts_from_bundles(bundles: Iterable[Bundle], as_of: date) -> Facts:
         facts.customers[c.customer_id] = (c.date_of_birth, c.country_code)
         facts.counts["customers"] += 1
         for p in b.policies:
-            facts.policies.append(PolicyFact(p.policy_id, p.customer_id, p.policy_type, p.billing_frequency,
-                                             float(p.premium_amount), p.start_date, p.end_date, p.status, p.updated_at))
+            facts.policies.append(
+                PolicyFact(
+                    p.policy_id,
+                    p.customer_id,
+                    p.policy_type,
+                    p.billing_frequency,
+                    float(p.premium_amount),
+                    p.start_date,
+                    p.end_date,
+                    p.status,
+                    p.updated_at,
+                )
+            )
         facts.counts["policies"] += len(b.policies)
         for pay in b.payments:
             if pay.payment_date is not None:
@@ -93,13 +105,15 @@ def facts_from_bundles(bundles: Iterable[Bundle], as_of: date) -> Facts:
         facts.counts["payments"] += len(b.payments)
         for cl in b.claims:
             closed = next((at for s, at in cl.status_history if s in CLOSED), None)
-            facts.claims.append(ClaimFact(cl.policy_id, cl.claim_type, float(cl.claim_amount), cl.status,
-                                          cl.filed_at, closed))
+            facts.claims.append(
+                ClaimFact(cl.policy_id, cl.claim_type, float(cl.claim_amount), cl.status, cl.filed_at, closed)
+            )
         facts.counts["claims"] += len(b.claims)
     return facts
 
 
 # ---------------------------------------------------------------- results
+
 
 @dataclass(frozen=True)
 class Check:
@@ -108,8 +122,8 @@ class Check:
     actual: float | None
     n: int
     tolerance: float
-    kind: str                 # "quantile" (relative tolerance) or "share" (absolute)
-    status: str               # PASS, FAIL or SKIP
+    kind: str  # "quantile" (relative tolerance) or "share" (absolute)
+    status: str  # PASS, FAIL or SKIP
     note: str = ""
 
     def describe(self) -> str:
@@ -143,22 +157,34 @@ class Report:
         return dict(Counter(c.status for c in self.checks))
 
     def render(self) -> str:
-        lines = [f"Realism report: profile {self.profile}, as of {self.as_of}",
-                 "Rows: " + ", ".join(f"{k} {v:,}" for k, v in sorted(self.counts.items())), ""]
+        lines = [
+            f"Realism report: profile {self.profile}, as of {self.as_of}",
+            "Rows: " + ", ".join(f"{k} {v:,}" for k, v in sorted(self.counts.items())),
+            "",
+        ]
         lines += [c.describe() for c in sorted(self.checks, key=lambda c: ("FAIL", "PASS", "SKIP").index(c.status))]
         lines += ["", "Not checked (not observable at the source):"] + [f"  - {item}" for item in NOT_OBSERVABLE]
         s = self.summary()
-        lines += ["", f"Result: {'PASS' if self.passed else 'FAIL'} "
-                      f"({s.get('PASS', 0)} passed, {s.get('FAIL', 0)} failed, {s.get('SKIP', 0)} skipped)"]
+        lines += [
+            "",
+            f"Result: {'PASS' if self.passed else 'FAIL'} "
+            f"({s.get('PASS', 0)} passed, {s.get('FAIL', 0)} failed, {s.get('SKIP', 0)} skipped)",
+        ]
         return "\n".join(lines)
 
     def as_dict(self) -> dict:
-        return {"profile": self.profile, "as_of": self.as_of.isoformat(), "counts": self.counts,
-                "passed": self.passed, "summary": self.summary(),
-                "checks": [c.__dict__ for c in self.checks]}
+        return {
+            "profile": self.profile,
+            "as_of": self.as_of.isoformat(),
+            "counts": self.counts,
+            "passed": self.passed,
+            "summary": self.summary(),
+            "checks": [c.__dict__ for c in self.checks],
+        }
 
 
 # ---------------------------------------------------------------- checks
+
 
 def build_report(profile: Profile, facts: Facts) -> Report:
     checks: list[Check] = []
@@ -167,22 +193,26 @@ def build_report(profile: Profile, facts: Facts) -> Report:
     # Customers: age at the as-of date, country mix.
     ages = [(as_of - dob).days / DAYS_PER_YEAR for dob, _ in facts.customers.values() if dob]
     checks += _quantiles("customers.age_at_as_of", profile.customers.age_at_as_of, ages)
-    checks += _shares("customers.country_mix", profile.customers.country_mix,
-                      [country for _, country in facts.customers.values() if country])
+    checks += _shares(
+        "customers.country_mix",
+        profile.customers.country_mix,
+        [country for _, country in facts.customers.values() if country],
+    )
 
     # Policies: type and billing mix; annual premium normalised to the reference age band.
     valid = [p for p in facts.policies if p.end_date >= p.start_date]
     checks += _shares("policies.type_mix", profile.policies.type_mix, [p.policy_type for p in valid])
-    checks += _shares("policies.billing_frequency_mix", profile.policies.billing_frequency_mix,
-                      [p.billing_frequency for p in valid])
+    checks += _shares(
+        "policies.billing_frequency_mix", profile.policies.billing_frequency_mix, [p.billing_frequency for p in valid]
+    )
     base: dict[str, list[float]] = defaultdict(list)
     for p in valid:
         dob = facts.customers.get(p.customer_id, (None, None))[0]
         if dob is None:
-            continue                                     # orphan reference or no birth date
+            continue  # orphan reference or no birth date
         age = (p.start_date - dob).days / DAYS_PER_YEAR
         if not 18 <= age <= 110:
-            continue                                     # implausible birth date (a defect)
+            continue  # implausible birth date (a defect)
         annual = p.premium_amount * PERIODS_PER_YEAR[p.billing_frequency]
         base[p.policy_type].append(annual / profile.policies.multiplier(p.policy_type, age))
     for policy_type, quantiles in profile.policies.annual_premium.items():
@@ -207,8 +237,14 @@ def build_report(profile: Profile, facts: Facts) -> Report:
         claim_counts[policy.policy_type] += 1
         types_by_policy_type[policy.policy_type].append(c.claim_type)
     for policy_type, rate in profile.claims.frequency_per_policy_year.items():
-        checks.append(_rate(f"claims.frequency_per_policy_year.{policy_type}", rate,
-                            claim_counts[policy_type], exposure[policy_type]))
+        checks.append(
+            _rate(
+                f"claims.frequency_per_policy_year.{policy_type}",
+                rate,
+                claim_counts[policy_type],
+                exposure[policy_type],
+            )
+        )
     for policy_type, mix in profile.claims.type_mix.items():
         checks += _shares(f"claims.type_mix.{policy_type}", mix, types_by_policy_type[policy_type])
 
@@ -228,16 +264,26 @@ def build_report(profile: Profile, facts: Facts) -> Report:
     for claim_type, rate in profile.claims.approval_rate.items():
         outcomes = decisions[claim_type]
         checks.append(_share(f"claims.approval_rate.{claim_type}", rate, sum(outcomes), len(outcomes)))
-    checks += _quantiles("claims.processing_days", profile.claims.processing_days, processing,
-                         note="claims filed before as-of minus the longest processing time")
+    checks += _quantiles(
+        "claims.processing_days",
+        profile.claims.processing_days,
+        processing,
+        note="claims filed before as-of minus the longest processing time",
+    )
 
     # Payments: method mix; late share among instalments whose outcome is known by now.
     settled_due = as_of - timedelta(days=profile.payments.days_late.maximum + 1)
     methods = [m for _, _, m in facts.collected if m]
     checks += _shares("payments.method_mix", profile.payments.method_mix, methods)
     late = [paid > due for due, paid, _ in facts.collected if due < settled_due]
-    checks.append(_share("payments.late_share (implied by behaviour_segments)",
-                         profile.payments.expected_late_share(), sum(late), len(late)))
+    checks.append(
+        _share(
+            "payments.late_share (implied by behaviour_segments)",
+            profile.payments.expected_late_share(),
+            sum(late),
+            len(late),
+        )
+    )
 
     return Report(profile.name, as_of, dict(facts.counts), checks)
 
@@ -255,12 +301,21 @@ def _quantiles(name: str, profile_q: Quantiles, values: list[float], note: str =
         label = f"{name}.p{prob * 100:g}"
         if SIGMAS * unit_se / math.sqrt(n) > tolerance:
             needed = math.ceil((SIGMAS * unit_se / tolerance) ** 2)
-            checks.append(Check(label, expected, actual, n, QUANTILE_TOLERANCE, "quantile", "SKIP",
-                                f"sample too small (needs n >= {needed:,})"))
+            checks.append(
+                Check(
+                    label,
+                    expected,
+                    actual,
+                    n,
+                    QUANTILE_TOLERANCE,
+                    "quantile",
+                    "SKIP",
+                    f"sample too small (needs n >= {needed:,})",
+                )
+            )
             continue
         ok = abs(actual - expected) <= tolerance
-        checks.append(Check(label, expected, actual, n, QUANTILE_TOLERANCE, "quantile",
-                            "PASS" if ok else "FAIL", note))
+        checks.append(Check(label, expected, actual, n, QUANTILE_TOLERANCE, "quantile", "PASS" if ok else "FAIL", note))
     return checks
 
 
@@ -281,8 +336,9 @@ def _share(name: str, expected: float, hits: int, n: int) -> Check:
     se = math.sqrt(max(expected * (1 - expected), 1e-12) / n)
     if SIGMAS * se > SHARE_TOLERANCE:
         needed = math.ceil(expected * (1 - expected) * (SIGMAS / SHARE_TOLERANCE) ** 2)
-        return Check(name, expected, actual, n, SHARE_TOLERANCE, "share", "SKIP",
-                     f"sample too small (needs n >= {needed:,})")
+        return Check(
+            name, expected, actual, n, SHARE_TOLERANCE, "share", "SKIP", f"sample too small (needs n >= {needed:,})"
+        )
     ok = abs(actual - expected) <= SHARE_TOLERANCE
     return Check(name, expected, actual, n, SHARE_TOLERANCE, "share", "PASS" if ok else "FAIL")
 
@@ -296,11 +352,18 @@ def _rate(name: str, expected: float, events: int, exposure_years: float) -> Che
     n = round(exposure_years)
     if SIGMAS * se > SHARE_TOLERANCE:
         needed = math.ceil(expected * (SIGMAS / SHARE_TOLERANCE) ** 2)
-        return Check(name, expected, actual, n, SHARE_TOLERANCE, "share", "SKIP",
-                     f"exposure too small (needs >= {needed:,} policy-years)")
+        return Check(
+            name,
+            expected,
+            actual,
+            n,
+            SHARE_TOLERANCE,
+            "share",
+            "SKIP",
+            f"exposure too small (needs >= {needed:,} policy-years)",
+        )
     ok = abs(actual - expected) <= SHARE_TOLERANCE
-    return Check(name, expected, actual, n, SHARE_TOLERANCE, "share", "PASS" if ok else "FAIL",
-                 "per policy-year")
+    return Check(name, expected, actual, n, SHARE_TOLERANCE, "share", "PASS" if ok else "FAIL", "per policy-year")
 
 
 def _sample_quantile(ordered: list[float], prob: float) -> float:

@@ -27,9 +27,14 @@ def test_generated_data_passes_its_profile(facts):
     assert report.passed, "\n".join(c.describe() for c in report.failures)
     passed = {c.name for c in report.checks if c.status == "PASS"}
     # The well-populated checks must actually run at this size, not be skipped.
-    for name in ("customers.age_at_as_of.p50", "customers.country_mix.CA", "policies.type_mix.AUTO",
-                 "policies.billing_frequency_mix.MONTHLY", "payments.method_mix.CARD",
-                 "payments.late_share (implied by behaviour_segments)"):
+    for name in (
+        "customers.age_at_as_of.p50",
+        "customers.country_mix.CA",
+        "policies.type_mix.AUTO",
+        "policies.billing_frequency_mix.MONTHLY",
+        "payments.method_mix.CARD",
+        "payments.late_share (implied by behaviour_segments)",
+    ):
         assert name in passed
 
 
