@@ -1,0 +1,61 @@
+# Data contract: Payment Management System payments (spec §4.4).
+# M1-M3 extract this table by batch; from M4 Debezium table CDC replaces the batch extractor
+# and the batch pipeline for payments is disabled (§3.3). The contract still describes the
+# row shape the streaming path produces.
+
+contract: payment.payments
+version: 1
+source_system: payment
+source_entity: payments
+description: >-
+  One row per billed instalment and its settlement. The highest-volume table: continuous
+  inserts and PENDING -> COMPLETED / FAILED transitions.
+
+primary_key: [payment_id]
+watermark: updated_at
+
+columns:
+  - name: payment_id
+    type: bigint
+    nullable: false
+    description: Primary key; also the Kafka message key from M4.
+  - name: policy_id
+    type: bigint
+    nullable: false
+    description: Logical reference to policy.policies.policy_id.
+  - name: customer_id
+    type: bigint
+    nullable: false
+    description: Denormalized at the source, as real billing systems do.
+  - name: amount
+    type: decimal
+    precision: 12
+    scale: 2
+    nullable: false
+    description: Always positive; refunds are shown by status, not by a negative amount.
+  - name: currency
+    type: string
+    nullable: false
+    description: USD (single currency, ADR-013).
+  - name: due_date
+    type: date
+    nullable: false
+  - name: payment_date
+    type: timestamp
+    nullable: true
+    description: Set when the payment reaches COMPLETED.
+  - name: method
+    type: string
+    nullable: true
+    description: CARD, BANK_TRANSFER or DIRECT_DEBIT.
+  - name: status
+    type: string
+    nullable: false
+    description: PENDING, COMPLETED, FAILED or REFUNDED (§4.7.1).
+  - name: created_at
+    type: timestamp
+    nullable: false
+  - name: updated_at
+    type: timestamp
+    nullable: false
+    description: Incremental-extraction watermark (until M4).

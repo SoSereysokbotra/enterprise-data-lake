@@ -1,0 +1,77 @@
+# Data contract: Claims Management System claims (spec §4.5).
+# claims_db is MongoDB, so the document is semi-structured: the extractor lands the whole
+# original document as JSON in _raw_document and promotes only the keys below (§5.1). New
+# optional fields appearing in documents are expected schema drift (§11) and do not change
+# this contract; a renamed or retyped promoted key does.
+
+contract: claims.claims
+version: 1
+source_system: claims
+source_entity: claims
+description: >-
+  One document per insurance claim. status_history, adjuster and documents are nested and
+  stay nested in _raw_document; flattening is Silver's job.
+
+primary_key: [_id]
+watermark: updated_at
+# Bronze columns besides _raw_document (spec §5.1); the rest stays inside the document.
+promoted: [_id, claim_id, updated_at]
+
+columns:
+  - name: _id
+    type: string
+    nullable: false
+    description: Mongo ObjectId, as its 24-character hex string. Its embedded timestamp is filed_at.
+  - name: claim_id
+    type: string
+    nullable: false
+    description: Business key, e.g. CLM-2026-004512; unique per year.
+  - name: customer_id
+    type: bigint
+    nullable: false
+  - name: policy_id
+    type: bigint
+    nullable: false
+  - name: claim_type
+    type: string
+    nullable: false
+    description: Depends on the policy type (AUTO has COLLISION, THEFT, GLASS; ...).
+  - name: incident_date
+    type: date
+    nullable: false
+    description: ISO date string in the document.
+  - name: filed_at
+    type: timestamp
+    nullable: false
+  - name: claim_amount
+    type: decimal
+    precision: 12
+    scale: 2
+    nullable: false
+    description: BSON Decimal128; the service accepts up to 10 integer digits and 2 decimals.
+  - name: approved_amount
+    type: decimal
+    precision: 12
+    scale: 2
+    nullable: true
+    description: Must not exceed claim_amount (CLM-002).
+  - name: status
+    type: string
+    nullable: false
+    description: SUBMITTED, UNDER_REVIEW, APPROVED, PAID or REJECTED.
+  - name: status_history
+    type: json
+    nullable: false
+    description: "[{status, at}] in order."
+  - name: adjuster
+    type: json
+    nullable: true
+    description: "{id, name}; absent until the claim is reviewed."
+  - name: documents
+    type: json
+    nullable: false
+    description: "[{type, uri}]."
+  - name: updated_at
+    type: timestamp
+    nullable: false
+    description: Incremental-extraction watermark; indexed in Mongo.

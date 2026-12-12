@@ -1,0 +1,64 @@
+# Data contract: Customer Management System customers (spec §4.2).
+# The platform's expectation of the source table, not its definition: the schema itself is
+# owned by customer-service's Flyway migration. Changing a column here is a breaking change
+# for consumers and needs version + 1 and a note in §11 of the specification.
+
+contract: crm.customers
+version: 1
+source_system: crm
+source_entity: customers
+description: >-
+  One row per customer in the CRM. Incremental extraction is by updated_at; rows deleted at
+  the source are soft deleted (deleted_at), because batch extraction cannot see hard deletes
+  (ADR-011). email is deliberately not normalized at the source (§4.2), so the quality layer
+  must normalize it and catch invalid values (CUS-002).
+
+primary_key: [customer_id]
+watermark: updated_at
+
+columns:
+  - name: customer_id
+    type: bigint
+    nullable: false
+    description: Primary key; assigned by the database identity sequence.
+  - name: first_name
+    type: string
+    nullable: false
+  - name: last_name
+    type: string
+    nullable: false
+  - name: email
+    type: string
+    nullable: true
+    description: Mixed case and surrounding whitespace are possible; v1 does not validate it.
+  - name: phone
+    type: string
+    nullable: true
+    description: Free format.
+  - name: date_of_birth
+    type: date
+    nullable: true
+  - name: address_line
+    type: string
+    nullable: true
+  - name: city
+    type: string
+    nullable: true
+  - name: country_code
+    type: string
+    nullable: true
+    description: ISO 3166-1 alpha-2; stored as CHAR(2), so it may be blank-padded.
+  - name: registration_date
+    type: date
+    nullable: false
+  - name: created_at
+    type: timestamp
+    nullable: false
+  - name: updated_at
+    type: timestamp
+    nullable: false
+    description: Maintained by a database trigger; the incremental-extraction watermark (§5.1).
+  - name: deleted_at
+    type: timestamp
+    nullable: true
+    description: Soft delete; set once and never cleared.

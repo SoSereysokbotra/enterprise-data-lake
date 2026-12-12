@@ -1,0 +1,62 @@
+# Data contract: Policy Management System policies (spec §4.3).
+# The policy table is ingested by batch extraction; business events (PolicyActivated, ...)
+# come from the outbox in M4 (ADR-020) and have their own contract.
+
+contract: policy.policies
+version: 1
+source_system: policy
+source_entity: policies
+description: >-
+  One row per policy. customer_id is a logical reference to the CRM with no foreign key, so
+  orphans are expected and flagged rather than rejected (§8.3). end_date before start_date is
+  a source defect that the quality layer quarantines (POL-002).
+
+primary_key: [policy_id]
+watermark: updated_at
+
+columns:
+  - name: policy_id
+    type: bigint
+    nullable: false
+  - name: policy_number
+    type: string
+    nullable: false
+    description: "Unique business key, e.g. POL-2026-000123; assigned by the database."
+  - name: customer_id
+    type: bigint
+    nullable: false
+    description: Logical reference to crm.customers.customer_id.
+  - name: policy_type
+    type: string
+    nullable: false
+    description: AUTO, HOME, HEALTH, LIFE or TRAVEL.
+  - name: premium_amount
+    type: decimal
+    precision: 12
+    scale: 2
+    nullable: false
+    description: NUMERIC(12,2) per billing period, in USD (ADR-013).
+  - name: billing_frequency
+    type: string
+    nullable: false
+    description: MONTHLY, QUARTERLY or ANNUAL.
+  - name: start_date
+    type: date
+    nullable: false
+  - name: end_date
+    type: date
+    nullable: false
+  - name: status
+    type: string
+    nullable: false
+    description: PENDING, ACTIVE, LAPSED, CANCELLED or EXPIRED (§4.7.1).
+  - name: created_at
+    type: timestamp
+    nullable: false
+  - name: updated_at
+    type: timestamp
+    nullable: false
+    description: Incremental-extraction watermark.
+  - name: deleted_at
+    type: timestamp
+    nullable: true
