@@ -1,0 +1,119 @@
+# CI (spec §14). Python and Java run in parallel on every push. Pull requests also get the
+# full Java verify (Testcontainers, JaCoCo, OpenAPI diff, image build) and the integration
+# job, which brings the stack up exactly as the README quick start does.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python (lint, types, unit and contract tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install the locked environment
+        run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check --output-format github
+      - name: Format
+        run: uv run ruff format --check
+      - name: Types (lenient)
+        run: uv run mypy
+      - name: Only the S3 API outside infrastructure/ (§15.4.1)
+        run: uv run python scripts/check_storage_portability.py
+      - name: Unit and contract tests
+        run: uv run pytest --cov --cov-report=term
+
+  java:
+    name: Java (services)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: services
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Unit tests
+        if: github.event_name != 'pull_request'
+        run: ./mvnw -B -ntp test
+      - name: Verify (Testcontainers integration tests, JaCoCo check, OpenAPI export)
+        if: github.event_name == 'pull_request'
+        run: ./mvnw -B -ntp verify
+      - uses: astral-sh/setup-uv@v6
+        if: github.event_name == 'pull_request'
+      - name: Services' API matches contracts/
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        run: uv run python scripts/check_openapi_contracts.py
+      - name: Build the service images
+        if: github.event_name == 'pull_request'
+        working-directory: .
+        run: |
+          cp .env.example .env
+          docker compose --profile apps build
+      - name: Keep test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: java-test-reports
+          path: |
+            services/*/target/surefire-reports/
+            services/*/target/failsafe-reports/
+          if-no-files-found: ignore
+
+  integration:
+    name: Integration (full stack, as in the README quick start)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Configure and install
+        run: |
+          cp .env.example .env
+          uv sync --locked
+      - name: Object-store identities
+        run: uv run scripts/init_storage_identities.py
+      - name: Start the lake and the services
+        run: docker compose --profile lake --profile apps up -d --build --wait
+      - name: Buckets and platform_meta schema
+        run: |
+          uv run scripts/init_object_store.py
+          uv run python -m ingestion.metadata migrate
+      - name: Seed, simulate, extract
+        run: |
+          uv run python -m generator seed --size small
+          uv run python -m generator simulate --duration 30
+          uv run python -m ingestion.extract --all
+      - name: All tests, with the ingestion coverage gate (>= 80%, §14)
+        run: uv run pytest -m "integration or not integration" --cov --cov-report=term --cov-fail-under=80
+      - name: Container state and logs
+        if: failure()
+        run: |
+          docker compose --profile lake --profile apps ps -a
+          docker compose --profile lake --profile apps logs --no-color --tail 200
+      - name: Tear down
+        if: always()
+        run: docker compose --profile lake --profile apps down -v
