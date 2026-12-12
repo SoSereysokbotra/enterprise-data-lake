@@ -4,9 +4,11 @@ version = "0.1.0"
 description = "Nexus Insurance Enterprise Data Lake: Python and SQL data platform (see docs/architecture/technical-specification.md)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "boto3>=1.35",
     "faker>=40.69.0",
     "httpx>=0.29.0",
     "psycopg[binary]>=3.3.10",
+    "pyarrow>=18",
     "pymongo>=4.20.3",
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.4",
@@ -15,7 +17,6 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8",
-    "boto3>=1.35",
 ]
 
 [tool.uv]
