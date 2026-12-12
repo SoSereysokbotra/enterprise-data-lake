@@ -3,8 +3,8 @@
 
 | | |
 |---|---|
-| **Status** | Draft v0.8, for review |
-| **Date** | 2026-12-11 |
+| **Status** | Draft v0.9, for review |
+| **Date** | 2026-12-12 |
 | **Changes in v0.2** | Hybrid data strategy: synthetic generator plus optional public datasets (Kaggle or open data) for calibration and seeding (§4.6, ADR-016). External file-based source added (§5.5, ADR-017). Q4 decided. |
 | **Changes in v0.3** | **Spring Boot application layer (required).** The four source systems become Spring Boot services that own their databases (§4.7). Claims are ingested through a paginated, rate-limited Claims API (§5.1). `policy-service` publishes domain events with the transactional outbox pattern (§5.2). A new `data-api-service` serves Gold data and backs the management dashboard (§7.6). The generator becomes a traffic simulator with a separate "legacy import" path (§4.6.8). ADR-018 to ADR-022. Q2 and Q9 decided; Q13 added. |
 | **Changes in v0.4** | **Decisions approved:** Q1: MinIO by default, SeaweedFS as fallback, S3 API only (ADR-002 **Accepted**). Q3: CDC Bronze tables are append-only Apache Iceberg (ADR-003 **Accepted**, amended). Q13: Java 21 LTS with Maven (ADR-023 **Accepted**). New §15.4 configuration plans covering storage, Spark/Iceberg and the Maven build. ADR files created in `docs/decisions/`. Q14 (bucket layout) raised by the storage decision. |
@@ -12,6 +12,7 @@
 | **Changes in v0.6** | **ADR-002 fallback triggered:** the MinIO community image is no longer available, so **SeaweedFS (`chrislusf/seaweedfs:4.57`, digest-pinned) is the active backend**. MinIO is recorded as unavailable, and no standby backend is maintained (Garage is the recorded candidate if SeaweedFS ever hits a trigger). Updated: §3.2, §6.1, §13, §14 CI, §15.3, §15.4.1, §15.4.4, §16, §17 Q1, §18 M1/M4 criteria; ADR-002 amended; ADR-024 wording changed to "active backend". |
 | **Changes in v0.7** | **Recorded from the M1 service build.** Precise lifecycle rules and error codes for the four services, where §4.3–§4.5 left them open (§4.7.1); `GET` by id on every service; `POST /v1/policies/{id}/expire`. Timestamp precision of service responses (§4.1). Service ports and the `apps` profile (new §15.4.6); measured service memory (§15.2, §15.4.4). Test stack is JUnit 6 under Spring Boot 4 (§4.7). |
 | **Changes in v0.8** | **Recorded from the M1 generator build.** Generator modes as built, with measured sizes and `inject-defects` as a later legacy batch import (§4.6.2). The as-of date is part of the determinism key; duplicate deliveries are injected by extraction tests, not into the sources (§4.6.6). Realism checks skip, rather than pass, when the sample is too small to judge (§4.6.7). Legacy-path credentials, identity reservation and timestamps (§4.6.8, §13). The generator runs on the host, not in compose (§15.2). |
+| **Changes in v0.9** | **Recorded from the M1 extractor build.** Batch extraction as built (§5.1): exact `batch_id` input format, window end taken from the source's clock, first window from 1970-01-01, the watermark only advances over a contiguous window (a replay never moves it), `_ingested_at` and `ingest_date` fixed by a batch's first attempt, the `batch_runs` manifest as the authority on what a batch contains, retries within the same batch. Batch `_source_version` is an integer (§5.3). Bronze column types and nullability (§6.3). Contract file format and integer contract versions (§11.1). `platform_meta` tables and roles (§5.1); it runs in the `lake` profile (§15.2). |
 | **Source** | [project.md](../../project.md) |
 | **Scope** | Requirements, components, data contracts, architecture decisions and milestone acceptance criteria. No implementation yet. |
 
@@ -198,7 +199,7 @@ flowchart LR
 | Business services (Spring Boot): `customer-service`, `policy-service`, `payment-service`, `claims-service` | Own their database and schema (Flyway); expose REST APIs; enforce business rules and status lifecycles; `policy-service` writes outbox events; `claims-service` exposes the extraction API | Know about the lake, or about each other's databases | M1 (outbox M4, extraction API M2) |
 | Data generator / traffic simulator | Bulk "legacy import" seed directly into the databases; continuous realistic traffic **through the service APIs**; defect injection through the legacy path; samples from a statistical profile | Write to the lake | M1 |
 | Calibration tool (`generator calibrate`) | Fits a generator profile from a downloaded public dataset; records provenance and licence | Run at generator runtime, or commit raw public data | M1 (optional) |
-| Python batch extractors | Incremental extraction from the Customer DB, Policy DB and Claims DB; land raw data in Bronze; record batch metadata | Clean or transform data | M1 |
+| Python batch extractors | Incremental extraction from the Customer DB, Policy DB, Payment DB (until CDC replaces it in M4) and Claims DB; land raw data in Bronze; record batch metadata | Clean or transform data | M1 |
 | File ingestion job | Picks up external files from the landing zone; validates them against a contract; lands them in Bronze; archives or rejects each file | Transform data | M2 |
 | Object storage: SeaweedFS (active backend; MinIO unavailable since 2026-12-11); ADR-002 | Store all lake files, Iceberg data and metadata, and Spark checkpoints; accessed **only through the S3 API** | Act as the source of truth for metadata (the catalog does that) | M1 |
 | `platform_meta` DB | Watermarks, batch runs, DQ results, dataset registry; also feeds the dashboard | Hold business data | M1 |
@@ -598,6 +599,20 @@ Every error body is RFC 9457 problem+json.
 
 **Connection resilience.** On connection errors, retry 5 times with exponential backoff and jitter. After that the task fails and Airflow's retry policy takes over (Section 9.3).
 
+**As built (M1).** `uv run python -m ingestion.extract --all`, or named contracts, or one replay window with `--window-start`/`--window-end`. Prints one JSON summary per contract.
+- **`batch_id` input.** The window bounds are written as UTC ISO-8601 with microseconds and a `Z`, e.g. `crm|customers|2026-12-12T08:00:00.000000Z|2026-12-12T10:00:00.250000Z`, so equal instants always give the same id.
+- **Window end from the source's clock.** `extraction_start` is `clock_timestamp()` of the Postgres source, or `localTime` of MongoDB, not the host's clock. The window is compared with `updated_at` values the source wrote with its own clock, so host clock skew cannot skip rows.
+- **First run.** With no watermark, the window starts at `1970-01-01T00:00:00Z` and the whole history lands in one batch, in chunks.
+- **The watermark means "everything before it is in Bronze".** It moves to `window_end` only if the window starts at or before it and ends after it. Only a window starting at 1970-01-01 creates an entity's first watermark. A replay of a window inside history, or one beyond a gap, lands and commits its batch but leaves the watermark alone, and it never moves backwards.
+- **Deterministic re-runs.** Rows are read in `(watermark, primary key)` order. `batch_runs.ingested_at` is set by a batch's first attempt and kept by every retry and re-run. Every record's `_ingested_at` and the `ingest_date` folder (its UTC date) come from it. The same window therefore always rewrites the same files with the same bytes. A re-run first clears what an interrupted attempt left in `_staging/<batch_id>/`, and its commit removes files of an earlier run that it did not write again.
+- **The manifest decides what a batch contains.** `batch_runs.files` of a `COMMITTED` batch is authoritative; Silver reads those keys, never a listing of the folder. A batch whose process was killed stays `RUNNING`: never visible, watermark unchanged.
+- **Retries.** Connection errors to the source or the object store are retried 5 times within the **same** batch (same `batch_id`, `attempt` counts up), with full-jitter backoff up to `min(30 s, 2^n s)`. Any other error marks the batch `FAILED` and stops that entity. Losing the `platform_meta` connection itself fails the run, which is safe: the batch stays `RUNNING` or `FAILED`, uncommitted, and the next run repeats the window.
+- **Formats.** Parquet with zstd, `chunk_size` rows per file (default 50,000), named `part-00000.parquet`, … MongoDB documents are stored as **relaxed Extended JSON** (`$oid`, `$date`, `$numberDecimal` kept), in the document's own key order.
+- **Metrics (step 9)** are one JSON log line per batch (`rows`, `bytes`, `duration_s`, `lag_s` = commit time minus `window_end`) and the `row_count`/`bytes` columns of `batch_runs`, until the Pushgateway arrives (§12.1).
+- **Measured** on the M1 `small` seed: the first full run landed 10,001 customers, 23,330 policies, 157,685 payments (4 files) and 1,924 claims in about 10 s.
+
+**`platform_meta` (M1).** Tables `ingestion_watermarks`, `batch_runs` (window, status, attempt, `ingested_at`, row count, bytes, file manifest, contract version, API cursor, error) and `dq_results`. They are versioned SQL in `ingestion/metadata/sql/`, applied once per file by `uv run python -m ingestion.metadata migrate` as `platform_owner`. It is not Flyway, which stays the services' tool (§4.1). Jobs write as `platform_app` (DML only); readers such as the dashboard use `platform_extract` (read-only). The dataset registry arrives with the first Gold dataset.
+
 **API extraction (claims, from M2).** The claims extractor reads the Claims API (§4.5) instead of MongoDB. The same steps 1–9 apply, with these differences:
 - The window maps to `updatedSince = window_start − overlap`. The extractor follows `nextCursor` until it is null or until it reaches records with `updatedAt ≥ window_end`.
 - **`429` responses:** the extractor waits for `Retry-After` and retries without counting it as a failure. It also self-limits below the published rate.
@@ -665,11 +680,13 @@ Every Bronze record carries:
 ```
 _record_id = sha256(source_system | entity | primary_key | source_version)
 source_version = source.lsn          (CDC)
-               = updated_at (µs)      (batch)
+               = updated_at (µs)      (batch: microseconds since 1970-01-01 UTC, int64)
                = event_id             (outbox events)
 ```
 
 Equal `_record_id` means the same version of the same record, so it is safe to deduplicate. This is the rule that lets batch and streaming share Bronze without conflicts.
+
+The hash input is the four parts joined by `|`; a composite primary key joins its parts with `,`; the digest is lower-case hex. Batch `source_version` is an integer so that it orders like an LSN, which is what the Silver `MERGE` guard compares.
 
 ### 5.4 NiFi proof of concept (Phase 2)
 
@@ -765,6 +782,8 @@ Per-bucket capacity metrics also show storage use per layer, with no extra work 
 | `_source_version` | LSN or `updated_at` |
 | `_op` | `c`/`u`/`d`/`r` for CDC; `upsert` for batch; `event` for outbox events |
 | `_contract_version` | Data-contract version the extractor ran with |
+
+Types (batch Parquet, M1): `_source_version` int64, `_ingested_at` timestamp (µs, UTC), `_contract_version` int32, the rest strings; all metadata columns are non-null. Source columns keep their contract type (`decimal` with the contract's precision and scale, `timestamp` as µs UTC, `json` as text) and are always **nullable** in Bronze: a NULL the contract forbids is a finding for the quality checks (§8), not a reason to lose the batch. A value of the wrong type fails the batch. A document source has `_raw_document` (non-null) and only its promoted keys as columns (§5.1).
 
 ### 6.4 Partitioning (initial; revisited with benchmarks in M3)
 
@@ -1041,7 +1060,16 @@ Each scenario gets an **automated or scripted chaos test** in M6 (for example `d
 
 Flyway migrations in the services are the **origin** of source schema changes. A migration that changes a column the lake reads must be accompanied by a contract update in the same pull request. A CI check compares the Flyway schema with `contracts/` and fails on a mismatch.
 
-Contracts (`contracts/*.yaml`) carry a semantic version. Every Bronze record stores `_contract_version`. A drift check compares each batch's actual schema with the contract before the Silver load.
+Contracts (`contracts/*.yaml`) carry a version. Every Bronze record stores `_contract_version`. A drift check compares each batch's actual schema with the contract before the Silver load.
+
+### 11.1 Contract files (as built in M1)
+
+One file per source entity, `contracts/<source>/<entity>.yaml` (`crm/customers`, `policy/policies`, `payment/payments`, `claims/claims`), validated strictly by `ingestion.contracts`:
+- Keys: `contract` (`<source>.<entity>`, must match the path), `version`, `source_system`, `source_entity`, `description`, `primary_key`, `watermark` (a non-null `timestamp` column), `columns`, and `promoted` for document sources. Each column has `name`, `type` (`bigint`, `integer`, `string`, `boolean`, `decimal`, `date`, `timestamp`, `json`), `nullable` (default true) and `description`; a `decimal` also has `precision` and `scale`. Unknown keys are errors.
+- **`version` is an integer**, the contract's major version, and is what `_contract_version` stores. It goes up on a breaking change (the Critical and Warning rows above). Additive drift that the contract does not describe, such as a new optional document field, does not change it.
+- Names starting with `_` belong to the Bronze metadata (§6.3) and `_raw_document`; the only exception is MongoDB's `_id`.
+- **`promoted`** (document sources only) lists the keys that become Bronze columns. It must include the primary key and the watermark. All other columns describe what the document is expected to contain, for the drift checks and for Silver.
+- A live test checks every Postgres contract against `information_schema` (column, type, precision and scale, and `NOT NULL` where the contract says non-null), and the claims contract against sampled documents.
 
 ---
 
@@ -1175,7 +1203,7 @@ Not everything runs at once. Services are grouped into compose profiles.
 |---|---|---|
 | `sources` | 3 × Postgres, MongoDB | ~1.0 GB (databases measured idle in M1: ≈ 310 MiB). The generator runs on the host (`uv run python -m generator`), not in compose. |
 | `apps` | `customer-service`, `policy-service`, `payment-service`, `claims-service` (≤ 350 MB each) | ~1.4 GB (measured in M1 after a smoke test: ≈ 1.05 GiB, 210–292 MiB each) |
-| `lake` | Object storage, `platform_meta` Postgres | ~0.5 GB |
+| `lake` | Object storage, `platform_meta` Postgres | ~0.5 GB (measured in M1 after the first full extraction, ≈ 13 MB of Bronze: SeaweedFS ≈ 292 MiB, `platform_meta` ≈ 41 MiB) |
 | `spark` | Spark master + 1 worker (2 cores, 2–3 GB) | ~3.0 GB |
 | `catalog` | Hive Metastore (+ its Postgres DB) | ~0.8 GB |
 | `query` | Trino (single node), `data-api-service` | ~1.9–2.4 GB |
