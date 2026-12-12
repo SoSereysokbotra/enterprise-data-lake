@@ -16,7 +16,10 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "mypy>=2.4.1",
     "pytest>=8",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.7",
 ]
 
 [tool.uv]
@@ -32,3 +35,32 @@ markers = [
 ]
 # Unit tests by default; integration tests are opt-in so a plain `pytest` never needs Docker.
 addopts = "-m 'not integration' -ra"
+
+[tool.ruff]
+# CI runs `ruff check` and `ruff format --check` (spec §14).
+line-length = 120
+target-version = "py312"
+extend-exclude = ["services", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "BLE", "UP", "SIM", "RUF"]
+# The spec's typography (§, –, ×, …) appears in docstrings and messages on purpose.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.mypy]
+# Lenient (spec §14): catch real type errors without demanding annotations everywhere.
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+# Off: `cursor.fetchone()[0]` on queries that always return a row is the common case here.
+strict_optional = false
+warn_unused_ignores = true
+files = ["generator", "ingestion", "scripts"]
+
+[tool.coverage.run]
+source = ["ingestion"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
