@@ -1,0 +1,268 @@
+openapi: 3.1.0
+info:
+  title: claims-service API
+  description: "Claims Management System of Nexus Insurance (claims_db, MongoDB).\
+    \ Lifecycle: SUBMITTED → UNDER_REVIEW → (APPROVED → PAID) | REJECTED; other transitions\
+    \ are 409."
+  version: v1
+servers:
+- url: /
+security:
+- apiKey: []
+paths:
+  /v1/claims:
+    post:
+      tags:
+      - claim-controller
+      operationId: file
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FileClaimRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ClaimResponse"
+  /v1/claims/{claimId}/review:
+    post:
+      tags:
+      - claim-controller
+      operationId: review
+      parameters:
+      - name: claimId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewClaimRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ClaimResponse"
+  /v1/claims/{claimId}/reject:
+    post:
+      tags:
+      - claim-controller
+      operationId: reject
+      parameters:
+      - name: claimId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ClaimResponse"
+  /v1/claims/{claimId}/pay:
+    post:
+      tags:
+      - claim-controller
+      operationId: pay
+      parameters:
+      - name: claimId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ClaimResponse"
+  /v1/claims/{claimId}/approve:
+    post:
+      tags:
+      - claim-controller
+      operationId: approve
+      parameters:
+      - name: claimId
+        in: path
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveClaimRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ClaimResponse"
+  /v1/claims/{claimId}:
+    get:
+      tags:
+      - claim-controller
+      operationId: get
+      parameters:
+      - name: claimId
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/ClaimResponse"
+components:
+  schemas:
+    DocumentRequest:
+      type: object
+      properties:
+        type:
+          type: string
+          maxLength: 30
+          minLength: 0
+        uri:
+          type: string
+          maxLength: 500
+          minLength: 0
+      required:
+      - type
+      - uri
+    FileClaimRequest:
+      type: object
+      properties:
+        customerId:
+          type: integer
+          format: int64
+          exclusiveMinimum: 0
+        policyId:
+          type: integer
+          format: int64
+          exclusiveMinimum: 0
+        claimType:
+          type: string
+          minLength: 1
+          pattern: "[A-Z][A-Z_]{1,29}"
+        incidentDate:
+          type: string
+          format: date
+        claimAmount:
+          type: number
+          exclusiveMinimum: 0.00
+        documents:
+          type: array
+          items:
+            $ref: "#/components/schemas/DocumentRequest"
+          maxItems: 20
+          minItems: 0
+      required:
+      - claimAmount
+      - claimType
+      - customerId
+      - incidentDate
+      - policyId
+    AdjusterView:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    ClaimResponse:
+      type: object
+      properties:
+        claimId:
+          type: string
+        customerId:
+          type: integer
+          format: int64
+        policyId:
+          type: integer
+          format: int64
+        claimType:
+          type: string
+        incidentDate:
+          type: string
+        filedAt:
+          type: string
+          format: date-time
+        claimAmount:
+          type: number
+        approvedAmount:
+          type: number
+        status:
+          type: string
+        statusHistory:
+          type: array
+          items:
+            $ref: "#/components/schemas/StatusEntry"
+        adjuster:
+          $ref: "#/components/schemas/AdjusterView"
+        documents:
+          type: array
+          items:
+            $ref: "#/components/schemas/DocumentView"
+        updatedAt:
+          type: string
+          format: date-time
+    DocumentView:
+      type: object
+      properties:
+        type:
+          type: string
+        uri:
+          type: string
+    StatusEntry:
+      type: object
+      properties:
+        status:
+          type: string
+        at:
+          type: string
+          format: date-time
+    ReviewClaimRequest:
+      type: object
+      properties:
+        adjusterId:
+          type: string
+          maxLength: 30
+          minLength: 0
+        adjusterName:
+          type: string
+          maxLength: 100
+          minLength: 0
+      required:
+      - adjusterId
+      - adjusterName
+    ApproveClaimRequest:
+      type: object
+      properties:
+        approvedAmount:
+          type: number
+          exclusiveMinimum: 0.00
+      required:
+      - approvedAmount
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      description: '`ApiKey <simulator key>`'
+      name: Authorization
+      in: header

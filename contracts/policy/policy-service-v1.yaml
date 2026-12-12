@@ -1,0 +1,200 @@
+openapi: 3.1.0
+info:
+  title: policy-service API
+  description: "Policy Management System of Nexus Insurance (policy_db). Lifecycle:\
+    \ PENDING → ACTIVE → LAPSED / CANCELLED / EXPIRED; other transitions are 409."
+  version: v1
+servers:
+- url: /
+security:
+- apiKey: []
+paths:
+  /v1/policies:
+    post:
+      tags:
+      - policy-controller
+      operationId: create
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePolicyRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PolicyResponse"
+  /v1/policies/{policyId}/lapse:
+    post:
+      tags:
+      - policy-controller
+      operationId: lapse
+      parameters:
+      - name: policyId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PolicyResponse"
+  /v1/policies/{policyId}/expire:
+    post:
+      tags:
+      - policy-controller
+      operationId: expire
+      parameters:
+      - name: policyId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PolicyResponse"
+  /v1/policies/{policyId}/cancel:
+    post:
+      tags:
+      - policy-controller
+      operationId: cancel
+      parameters:
+      - name: policyId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PolicyResponse"
+  /v1/policies/{policyId}/activate:
+    post:
+      tags:
+      - policy-controller
+      operationId: activate
+      parameters:
+      - name: policyId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PolicyResponse"
+  /v1/policies/{policyId}:
+    get:
+      tags:
+      - policy-controller
+      operationId: get
+      parameters:
+      - name: policyId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PolicyResponse"
+components:
+  schemas:
+    CreatePolicyRequest:
+      type: object
+      properties:
+        customerId:
+          type: integer
+          format: int64
+          exclusiveMinimum: 0
+        policyType:
+          type: string
+          enum:
+          - AUTO
+          - HOME
+          - HEALTH
+          - LIFE
+          - TRAVEL
+        premiumAmount:
+          type: number
+          exclusiveMinimum: 0.00
+        billingFrequency:
+          type: string
+          enum:
+          - MONTHLY
+          - QUARTERLY
+          - ANNUAL
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+      required:
+      - billingFrequency
+      - customerId
+      - endDate
+      - policyType
+      - premiumAmount
+      - startDate
+    PolicyResponse:
+      type: object
+      properties:
+        policyId:
+          type: integer
+          format: int64
+        policyNumber:
+          type: string
+        customerId:
+          type: integer
+          format: int64
+        policyType:
+          type: string
+        premiumAmount:
+          type: number
+        billingFrequency:
+          type: string
+        startDate:
+          type: string
+          format: date
+        endDate:
+          type: string
+          format: date
+        status:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      description: '`ApiKey <simulator key>`'
+      name: Authorization
+      in: header

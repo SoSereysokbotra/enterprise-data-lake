@@ -166,6 +166,13 @@ def test_every_decimal_on_disk_has_a_fixed_type():
                 assert (column.precision, column.scale) == (12, 2), f"{contract.name}.{column.name}"
 
 
+def test_openapi_specs_next_to_the_contracts_are_not_data_contracts(tmp_path):
+    _write_contract(tmp_path, BASE)
+    (tmp_path / "crm" / "customer-service-v1.yaml").write_text("openapi: 3.1.0\n", encoding="utf-8")
+
+    assert contracts.available(directory=tmp_path) == ["crm.widgets"]
+
+
 def test_missing_contract_reports_the_path(tmp_path):
     with pytest.raises(contracts.ContractError, match="no contract file at"):
         contracts.load("crm.customers", directory=tmp_path)

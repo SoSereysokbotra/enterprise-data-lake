@@ -293,10 +293,16 @@ def _is_int(value: Any) -> bool:
 
 
 def available(*, directory: Path = CONTRACTS_DIR) -> list[str]:
-    """Names of the contracts on disk (``crm.customers``, ...), sorted."""
+    """Names of the data contracts on disk (``crm.customers``, ...), sorted.
+
+    The same folders hold the services' committed OpenAPI specs (``crm/customer-service-v1.yaml``,
+    spec §4.7). A data contract is named after its entity, a lower-case identifier, so a
+    hyphenated file name is an API spec and is not a data contract.
+    """
     if not directory.is_dir():
         return []
-    return sorted(f"{path.parent.name}.{path.stem}" for path in directory.glob("*/*.yaml"))
+    names = (f"{path.parent.name}.{path.stem}" for path in directory.glob("*/*.yaml"))
+    return sorted(name for name in names if CONTRACT_NAME.match(name))
 
 
 def load_all(*, directory: Path = CONTRACTS_DIR) -> dict[str, Contract]:

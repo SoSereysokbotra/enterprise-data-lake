@@ -1,0 +1,185 @@
+openapi: 3.1.0
+info:
+  title: payment-service API
+  description: "Payment Management System of Nexus Insurance (payment_db). Lifecycle:\
+    \ PENDING → COMPLETED → REFUNDED, PENDING → FAILED → COMPLETED; other transitions\
+    \ are 409."
+  version: v1
+servers:
+- url: /
+security:
+- apiKey: []
+paths:
+  /v1/payments:
+    post:
+      tags:
+      - payment-controller
+      operationId: bill
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BillPaymentRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PaymentResponse"
+  /v1/payments/{paymentId}/refund:
+    post:
+      tags:
+      - payment-controller
+      operationId: refund
+      parameters:
+      - name: paymentId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PaymentResponse"
+  /v1/payments/{paymentId}/fail:
+    post:
+      tags:
+      - payment-controller
+      operationId: fail
+      parameters:
+      - name: paymentId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PaymentResponse"
+  /v1/payments/{paymentId}/complete:
+    post:
+      tags:
+      - payment-controller
+      operationId: complete
+      parameters:
+      - name: paymentId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CompletePaymentRequest"
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PaymentResponse"
+  /v1/payments/{paymentId}:
+    get:
+      tags:
+      - payment-controller
+      operationId: get
+      parameters:
+      - name: paymentId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/PaymentResponse"
+components:
+  schemas:
+    BillPaymentRequest:
+      type: object
+      properties:
+        policyId:
+          type: integer
+          format: int64
+          exclusiveMinimum: 0
+        customerId:
+          type: integer
+          format: int64
+          exclusiveMinimum: 0
+        amount:
+          type: number
+          exclusiveMinimum: 0.00
+        dueDate:
+          type: string
+          format: date
+      required:
+      - amount
+      - customerId
+      - dueDate
+      - policyId
+    PaymentResponse:
+      type: object
+      properties:
+        paymentId:
+          type: integer
+          format: int64
+        policyId:
+          type: integer
+          format: int64
+        customerId:
+          type: integer
+          format: int64
+        amount:
+          type: number
+        currency:
+          type: string
+        dueDate:
+          type: string
+          format: date
+        paymentDate:
+          type: string
+          format: date-time
+        method:
+          type: string
+        status:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    CompletePaymentRequest:
+      type: object
+      properties:
+        method:
+          type: string
+          enum:
+          - CARD
+          - BANK_TRANSFER
+          - DIRECT_DEBIT
+      required:
+      - method
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      description: '`ApiKey <simulator key>`'
+      name: Authorization
+      in: header
