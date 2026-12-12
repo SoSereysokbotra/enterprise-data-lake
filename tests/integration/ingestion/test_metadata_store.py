@@ -21,7 +21,7 @@ import psycopg
 import pytest
 
 from ingestion.metadata.schema import Connection
-from ingestion.metadata.store import BatchSpec, MetadataStore
+from ingestion.metadata.store import HISTORY_START, BatchSpec, MetadataStore
 
 pytestmark = pytest.mark.integration
 
@@ -64,8 +64,8 @@ def reader(connection: Connection):
         yield conn
 
 
-def spec(source: str, start: datetime = W0, end: datetime = W1) -> BatchSpec:
-    return BatchSpec(f"{source}-{start:%H}", source, "things", start, end)
+def spec(source: str, start: datetime = HISTORY_START, end: datetime = W1) -> BatchSpec:
+    return BatchSpec(f"{source}-{start:%Y%m%d%H}-{end:%Y%m%d%H}", source, "things", start, end)
 
 
 def committed_watermark(reader: psycopg.Connection, source: str) -> datetime | None:
@@ -119,16 +119,41 @@ def test_rerun_reuses_the_batch_and_keeps_ingested_at(store, reader, source):
     assert reader.execute("SELECT count(*) FROM batch_runs WHERE source_system = %s", (source,)).fetchone()[0] == 1
 
 
-def test_an_old_window_never_rewinds_the_watermark(store, reader, source):
-    late = spec(source, W1, W2)
-    store.start(late)
-    store.commit(late, row_count=0, files=[])
-    early = spec(source)
-    store.start(early)
+def commit(store: MetadataStore, batch: BatchSpec) -> None:
+    store.start(batch)
+    store.commit(batch, row_count=0, files=[])
 
-    store.commit(early, row_count=0, files=[])
+
+def test_an_old_window_never_rewinds_the_watermark(store, reader, source):
+    commit(store, spec(source, HISTORY_START, W2))
+
+    commit(store, spec(source, HISTORY_START, W1))
+    commit(store, spec(source, W0, W1))
 
     assert committed_watermark(reader, source) == W2
+
+
+def test_an_incremental_window_overlapping_the_watermark_moves_it(store, reader, source):
+    commit(store, spec(source, HISTORY_START, W1))
+
+    commit(store, spec(source, W1 - timedelta(minutes=5), W2))
+
+    assert committed_watermark(reader, source) == W2
+
+
+def test_a_replay_inside_history_creates_no_watermark(store, reader, source):
+    # Rows before W0 have never been extracted: a watermark at W1 would skip them for good.
+    commit(store, spec(source, W0, W1))
+
+    assert committed_watermark(reader, source) is None
+
+
+def test_a_window_beyond_a_gap_keeps_the_watermark(store, reader, source):
+    commit(store, spec(source, HISTORY_START, W0))
+
+    commit(store, spec(source, W1, W2))
+
+    assert committed_watermark(reader, source) == W0
 
 
 def test_only_a_running_batch_can_be_committed(store, source):

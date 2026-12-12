@@ -6,6 +6,9 @@ enforced in one place:
 * a batch is registered ``RUNNING`` before any Bronze file exists;
 * it is only ``COMMITTED`` together with its row count and file list, and the watermark
   advances in that same transaction — after that the batch is visible and replayable;
+* the watermark means "everything before it is in Bronze": it only moves over a window that
+  joins up with it, never backwards, and a replay of a window in the middle of history or
+  beyond a gap leaves it alone (see :meth:`MetadataStore.advance_watermark`);
 * a failed attempt is recorded and the watermark is not touched;
 * re-running the same window reuses the batch id, so the row is updated, never duplicated.
 """
@@ -13,7 +16,7 @@ enforced in one place:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import psycopg
@@ -21,6 +24,9 @@ import psycopg
 from ingestion.metadata.schema import Connection
 
 STATUSES = ("RUNNING", "COMMITTED", "FAILED")
+# Where the history of every entity starts. Only a window starting here can create the
+# first watermark of an entity: a window starting later would leave older rows unextracted.
+HISTORY_START = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 @dataclass(frozen=True)
@@ -91,17 +97,33 @@ class MetadataStore:
             (source_system, source_entity)).fetchone()
         return row[0] if row else None
 
-    def advance_watermark(self, source_system: str, source_entity: str, watermark: datetime) -> None:
-        """Move the watermark forward. It never goes back: an old batch re-run cannot rewind it."""
+    def advance_watermark(self, source_system: str, source_entity: str,
+                          window_start: datetime, window_end: datetime) -> bool:
+        """Move the watermark to ``window_end`` if the window joins up with it; returns whether it moved.
+
+        * No watermark yet: only a window from :data:`HISTORY_START` creates one.
+        * Otherwise the window must start at or before the watermark (an incremental run starts
+          one overlap before it) and end after it. A replay inside history, or one that would
+          leave a gap, lands its batch but keeps the watermark, so the next incremental run
+          still extracts everything after the last contiguous point. It never goes backwards.
+        """
         with self._conn.transaction():
-            self._conn.execute(
+            moved = self._conn.execute(
+                """
+                UPDATE ingestion_watermarks
+                   SET last_watermark = %(end)s, updated_at = now()
+                 WHERE source_system = %(system)s AND source_entity = %(entity)s
+                   AND last_watermark >= %(start)s AND last_watermark < %(end)s
+                """, {"system": source_system, "entity": source_entity,
+                      "start": window_start, "end": window_end}).rowcount
+            if moved or window_start > HISTORY_START:
+                return bool(moved)
+            return self._conn.execute(
                 """
                 INSERT INTO ingestion_watermarks (source_system, source_entity, last_watermark)
                 VALUES (%s, %s, %s)
-                ON CONFLICT (source_system, source_entity) DO UPDATE
-                   SET last_watermark = GREATEST(ingestion_watermarks.last_watermark, EXCLUDED.last_watermark),
-                       updated_at = now()
-                """, (source_system, source_entity, watermark))
+                ON CONFLICT (source_system, source_entity) DO NOTHING
+                """, (source_system, source_entity, window_end)).rowcount == 1
 
     # ------------------------------------------------------------ batch runs
 
@@ -142,7 +164,7 @@ class MetadataStore:
                 """, (row_count, bytes_written, psycopg.types.json.Jsonb(files), spec.batch_id)).rowcount
             if updated != 1:
                 raise RuntimeError(f"batch {spec.batch_id} is not RUNNING; refusing to commit it")
-            self.advance_watermark(spec.source_system, spec.source_entity, spec.window_end)
+            self.advance_watermark(spec.source_system, spec.source_entity, spec.window_start, spec.window_end)
 
     def fail(self, spec: BatchSpec, error: str) -> None:
         """Record a failed attempt. The watermark stays where the last COMMITTED batch left it."""
