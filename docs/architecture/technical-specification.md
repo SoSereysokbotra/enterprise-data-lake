@@ -3,7 +3,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft v0.9, for review |
+| **Status** | Draft v0.10, for review |
 | **Date** | 2026-12-12 |
 | **Changes in v0.2** | Hybrid data strategy: synthetic generator plus optional public datasets (Kaggle or open data) for calibration and seeding (§4.6, ADR-016). External file-based source added (§5.5, ADR-017). Q4 decided. |
 | **Changes in v0.3** | **Spring Boot application layer (required).** The four source systems become Spring Boot services that own their databases (§4.7). Claims are ingested through a paginated, rate-limited Claims API (§5.1). `policy-service` publishes domain events with the transactional outbox pattern (§5.2). A new `data-api-service` serves Gold data and backs the management dashboard (§7.6). The generator becomes a traffic simulator with a separate "legacy import" path (§4.6.8). ADR-018 to ADR-022. Q2 and Q9 decided; Q13 added. |
@@ -13,6 +13,7 @@
 | **Changes in v0.7** | **Recorded from the M1 service build.** Precise lifecycle rules and error codes for the four services, where §4.3–§4.5 left them open (§4.7.1); `GET` by id on every service; `POST /v1/policies/{id}/expire`. Timestamp precision of service responses (§4.1). Service ports and the `apps` profile (new §15.4.6); measured service memory (§15.2, §15.4.4). Test stack is JUnit 6 under Spring Boot 4 (§4.7). |
 | **Changes in v0.8** | **Recorded from the M1 generator build.** Generator modes as built, with measured sizes and `inject-defects` as a later legacy batch import (§4.6.2). The as-of date is part of the determinism key; duplicate deliveries are injected by extraction tests, not into the sources (§4.6.6). Realism checks skip, rather than pass, when the sample is too small to judge (§4.6.7). Legacy-path credentials, identity reservation and timestamps (§4.6.8, §13). The generator runs on the host, not in compose (§15.2). |
 | **Changes in v0.9** | **Recorded from the M1 extractor build.** Batch extraction as built (§5.1): exact `batch_id` input format, window end taken from the source's clock, first window from 1970-01-01, the watermark only advances over a contiguous window (a replay never moves it), `_ingested_at` and `ingest_date` fixed by a batch's first attempt, the `batch_runs` manifest as the authority on what a batch contains, retries within the same batch. Batch `_source_version` is an integer (§5.3). Bronze column types and nullability (§6.3). Contract file format and integer contract versions (§11.1). `platform_meta` tables and roles (§5.1); it runs in the `lake` profile (§15.2). |
+| **Changes in v0.10** | **Recorded from the M1 CI build.** CI as built (§14): three jobs, the ingestion coverage gate in the integration job (unit tests alone cannot cover the I/O modules), and the repository checks as scripts. Committed OpenAPI specs live at `contracts/<source>/<service>-v1.yaml` (§4.7, §15.4.3). ruff and lenient mypy settings (§14). |
 | **Source** | [project.md](../../project.md) |
 | **Scope** | Requirements, components, data contracts, architecture decisions and milestone acceptance criteria. No implementation yet. |
 
@@ -548,7 +549,7 @@ The four source systems are real applications (ADR-018), so CDC and extraction w
 | Language and runtime | **Java 21 LTS** (ADR-023), Eclipse Temurin distribution; the current Spring Boot release (it must support Java 21), pinned in `infrastructure/VERSIONS.md`. Virtual threads enabled (`spring.threads.virtual.enabled=true`): the services are I/O-bound, and this keeps thread memory low. |
 | Build | **Maven** multi-module build: `services/pom.xml` is the parent and aggregator, and each module has its own `pom.xml`. A shared `common` module holds error handling, API-key security, the chaos profile and logging. Maven Wrapper (`./mvnw`). Details in §15.4.3. |
 | Persistence | Spring Data JPA (PostgreSQL), Spring Data MongoDB (claims); Flyway for PostgreSQL schemas; Mongo indexes created on startup |
-| API docs | springdoc-openapi; specs exported to `contracts/` in CI |
+| API docs | springdoc-openapi; each spec is committed as `contracts/<source>/<service>-v1.yaml` and CI fails if a fresh export differs |
 | Observability | Actuator health/readiness; Micrometer Prometheus registry; JSON logs with a `traceId` |
 | Resilience demo | `chaos` Spring profile, configurable at runtime through an admin endpoint: add latency, return `503` at a set rate, or refuse all requests (simulated outage) |
 | Memory | Heap sized with `-XX:MaxRAMPercentage` from a 384 MB container limit, target ≤ 350 MB RSS (§15.2, §15.4.4) |
@@ -1184,6 +1185,18 @@ An engineer-facing web UI that reads **only real data** from Prometheus, `platfo
 
 Both jobs run on every push. Python integration tests and the object-store conformance suite (§15.4.1, against SeaweedFS) run on pull requests.
 
+**As built (M1), `.github/workflows/ci.yml`:**
+
+| Job | When | Steps |
+|---|---|---|
+| `python` | every push and pull request | `uv sync --locked`; `ruff check`; `ruff format --check`; `mypy`; `scripts/check_storage_portability.py` (§15.4.1); `pytest` (unit and contract tests) with a coverage report |
+| `java` | every push: `./mvnw -B -ntp test`. Pull requests: `verify` | On pull requests also `scripts/check_openapi_contracts.py` and `docker compose --profile apps build`; test reports are kept as an artifact on failure |
+| `integration` | pull requests | The README quick start on a clean runner (identities, `lake` + `apps` up, buckets, `platform_meta` migration, `seed --size small`, 30 s of `simulate`, `extract --all`), then **every** test (`-m "integration or not integration"`) with `--cov-fail-under=80` on `ingestion/`; container logs on failure; `down -v` always |
+
+- **Where the coverage gate runs.** The ≥ 80% target for `ingestion/` is enforced in the `integration` job, where unit and integration tests run together. The source readers, the object store and the metadata store are I/O code that only real databases exercise: unit tests alone reach about 70% and the combined run about 85% (M1).
+- **Settings** live in `pyproject.toml`: ruff with line length 120 and rules `E, F, W, I, B, BLE, UP, SIM, RUF`. mypy is lenient: `check_untyped_defs` is on, while `strict_optional` is off, because `fetchone()[0]` on a query that always returns a row is common here.
+- **The repository checks are small Python scripts** (`scripts/check_*.py`, unit-tested), not shell snippets in the workflow, so they behave the same on Windows and in CI.
+
 ---
 
 ## 15. Environment, resources and repository
@@ -1417,7 +1430,7 @@ Artifact names follow Spring Boot 4, where each technology has its own starter a
 | One service and its dependencies | `./mvnw -pl policy-service -am verify` |
 | Run one service locally | `./mvnw -pl claims-service spring-boot:run -Dspring-boot.run.profiles=local` |
 
-**OpenAPI export.** An integration test in each service fetches `/v3/api-docs.yaml` and writes `target/openapi/<service>-v1.yaml`. CI diffs that file against `contracts/` (§14).
+**OpenAPI export.** An integration test in each service fetches `/v3/api-docs.yaml` and writes `target/openapi/<service>-v1.yaml`. The committed copy is `contracts/<source>/<service>-v1.yaml`, next to the data contracts of the same source (`crm/customer-service-v1.yaml`, `policy/…`, `payment/…`, `claims/claims-service-v1.yaml`). `scripts/check_openapi_contracts.py` diffs the two in CI (§14); `--update` accepts an intended change, which is then committed in the same pull request. Data contracts are named after their entity (a lower-case identifier), so the hyphenated spec files are never read as data contracts.
 
 #### 15.4.4 Java runtime and container images
 
