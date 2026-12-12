@@ -1,1 +1,130 @@
-# enterprise-data-lake
+# Enterprise Data Lake: Nexus Insurance
+
+A portfolio data-engineering project: a medallion data lake (Bronze → Silver → Gold) for
+Nexus Insurance, a fictional insurer with four independent source systems. Everything runs
+locally on one laptop with Docker.
+
+- **Design:** [technical specification](docs/architecture/technical-specification.md), the source of truth.
+- **Decisions:** [architecture decision records](docs/decisions/README.md).
+- **Versions:** [pinned images and tools](infrastructure/VERSIONS.md).
+
+## Status
+
+Milestone **M1, Foundation** (spec §18):
+
+| Part | What exists |
+|---|---|
+| Source systems | Four Spring Boot services (Java 21), each owning its database: customers (PostgreSQL), policies (PostgreSQL), payments (PostgreSQL), claims (MongoDB) |
+| Data generator | Seeds a realistic history through a "legacy import" path, then drives live traffic through the service APIs; injects known defects with a ground-truth manifest |
+| Object storage | SeaweedFS over the S3 API only, one bucket per layer, per-component keys generated from one access matrix |
+| Ingestion | Incremental batch extractors for all four sources → Bronze Parquet with lineage metadata, staging and atomic commit, watermarks in `platform_meta` |
+| Data contracts | `contracts/<source>/<entity>.yaml`, plus each service's committed OpenAPI spec |
+
+Silver, Gold, Spark, CDC, Airflow and the dashboards arrive in M2–M7.
+
+## Prerequisites
+
+- **Docker** with Compose v2.20 or newer. On Windows, Docker Desktop on WSL2 with a memory
+  limit, so the host stays usable on 16 GB. In `%UserProfile%\.wslconfig`:
+  ```ini
+  [wsl2]
+  memory=11GB
+  processors=6
+  ```
+  Then run `wsl --shutdown` and restart Docker Desktop.
+- **[uv](https://docs.astral.sh/uv/)** for Python. It installs the pinned Python 3.12 itself.
+- **JDK 21 (Eclipse Temurin)**, only to build or test the services outside Docker. Maven
+  runs through the wrapper, so it needs no global install. The images build inside Docker.
+
+## Quick start
+
+From a fresh clone, in Git Bash, a Linux shell or PowerShell. Verified from a clean clone:
+about 6 minutes with Docker's build cache warm. The very first run also downloads the base
+images and the Maven dependencies, so allow 10–15 minutes.
+
+```bash
+# 1. Configuration. The example values are fine for local development.
+cp .env.example .env
+
+# 2. Python environment.
+uv sync
+
+# 3. Object-store identities: one key pair per component, from the access matrix.
+#    They are written to a git-ignored folder, because they hold secrets.
+uv run scripts/init_storage_identities.py
+
+# 4. Start the lake (object store and platform_meta) and the four services with their
+#    databases. The first run builds the service images.
+docker compose --profile lake --profile apps up -d --build --wait
+
+# 5. Create the five buckets, and the platform_meta schema.
+uv run scripts/init_object_store.py
+uv run python -m ingestion.metadata migrate
+
+# 6. Seed a history of 10,000 customers through the legacy import path, then send one
+#    minute of live traffic through the APIs.
+uv run python -m generator seed --size small
+uv run python -m generator simulate --duration 60
+
+# 7. Land everything in Bronze. Run it again later: it only picks up what changed.
+uv run python -m ingestion.extract --all
+```
+
+Each extractor prints one JSON line per batch with its row count and files. To look at the
+result:
+
+```bash
+# Batches and watermarks
+docker compose exec platform-meta-db psql -U postgres -d platform_meta \
+  -c "SELECT source_system, source_entity, status, row_count, window_end FROM batch_runs ORDER BY started_at"
+
+# Realism of the generated data against its profile
+uv run python -m generator report
+```
+
+The services' API docs are at `http://127.0.0.1:8081/swagger-ui.html` (customers), `:8082`
+(policies), `:8083` (payments) and `:8084` (claims). Calls need the header
+`Authorization: ApiKey <SIMULATOR_API_KEY from .env>`.
+
+To stop everything, run `docker compose --profile lake --profile apps down`. Add `-v` to
+also delete the data.
+
+## Tests and checks
+
+| What | Command | Needs |
+|---|---|---|
+| Python unit and contract tests | `uv run pytest` | nothing running |
+| Lint, format, types | `uv run ruff check`, `uv run ruff format --check`, `uv run mypy` | nothing running |
+| Only the S3 API outside `infrastructure/` | `uv run python scripts/check_storage_portability.py` | nothing running |
+| Java build, unit and Testcontainers tests, coverage | `cd services && ./mvnw -B -ntp verify` (`mvnw.cmd` in PowerShell) | Docker |
+| Services' API matches `contracts/` | `uv run python scripts/check_openapi_contracts.py` | the `verify` above |
+| Python integration tests: object-store conformance, roles, generator, extractors | `uv run pytest -m integration` | the quick start, steps 1–6 |
+
+CI (`.github/workflows/ci.yml`) runs the first three rows on every push. On pull requests
+it runs everything: `verify`, the API diff, the image builds, and the integration tests
+against the full stack, as in the quick start.
+
+## Repository layout
+
+```
+contracts/        data contracts (YAML) and the services' OpenAPI specs
+docs/             specification, decisions (ADRs), runbooks
+generator/        synthetic data: profiles, seed, traffic simulator, defect injection
+infrastructure/   compose profiles, Dockerfile, database init, storage access matrix
+ingestion/        batch extractors, Bronze writer, platform_meta store, contract loader
+scripts/          bootstrap (init_*) and repository checks (check_*)
+services/         Spring Boot services (Maven multi-module, Java 21)
+tests/            unit/ (no Docker) and integration/ (running stack)
+```
+
+## Memory
+
+Compose profiles keep the footprint small (spec §15.2). Measured in M1:
+
+| Profile | Contents | Measured |
+|---|---|---|
+| `sources` | three PostgreSQL databases, MongoDB | ≈ 310 MiB idle |
+| `apps` | the four services; also starts their databases | ≈ 1.05 GiB for the services |
+| `lake` | SeaweedFS, `platform_meta` | ≈ 330 MiB |
+
+Runbooks for operating the lake are in [docs/runbooks/](docs/runbooks/).
